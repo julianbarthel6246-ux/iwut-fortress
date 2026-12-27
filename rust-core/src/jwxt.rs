@@ -1,12 +1,14 @@
 use std::sync::OnceLock;
 
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use regex::Regex;
 use serde_json::Value;
 
-use crate::cas::cas_login_for_service;
-use crate::crypto::{generate_synthetic_visitor_id, SecretCredentials};
+use crate::cas::{cas_login_for_service, PendingSmsChallenge};
+use crate::crypto::SecretCredentials;
 use crate::models::{CourseItem, ExamItem, GradeItem, IwutError, TermSchedule};
-use crate::tls::PinFailureSlot;
+use crate::time::{is_valid_ymd, parse_hhmm_minutes, MAX_SECTION, MAX_WEEK};
+use crate::tls::{ensure_allowed_whut_url, map_reqwest_error, PinFailureSlot};
 
 const BACHELOR_HOME_SERVICE: &str =
     "https://jwxt.whut.edu.cn/jwapp/sys/homeapp/index.do?forceCas=1";
@@ -14,80 +16,375 @@ const GRADE_SERVICE: &str =
     "https://jwxt.whut.edu.cn/jwapp/sys/cjcx/*default/index.do?forceCas=1";
 const EXAM_SERVICE: &str =
     "https://jwxt.whut.edu.cn/jwapp/sys/wdkwapp/*default/index.do?forceCas=1";
+const CHANGE_ROLE_URL: &str = "https://jwxt.whut.edu.cn/jwapp/sys/homeapp/api/home/changeAppRole.do?appRole=ef212c48c8f84be79acbd9d81b090f51";
+const CURRENT_USER_URL: &str =
+    "https://jwxt.whut.edu.cn/jwapp/sys/homeapp/api/home/currentUser.do";
+const COURSE_LIST_URL: &str =
+    "https://jwxt.whut.edu.cn/jwapp/sys/kcbcxby/modules/xskcb/cxxskcb.do";
+const TERM_START_URL: &str =
+    "https://jwxt.whut.edu.cn/jwapp/sys/kcbcxby/modules/xskcb/cxxljc.do";
+const GRADE_LIST_URL: &str =
+    "https://jwxt.whut.edu.cn/jwapp/sys/cjcx/modules/cjcx/xscjcx.do";
+const EXAM_LIST_URL: &str =
+    "https://jwxt.whut.edu.cn/jwapp/sys/wdkwapp/api/wdks/queryMyExamArrangeMent.do";
 const MAX_GRADE_PAGES: usize = 50;
 
-static WEEK_MASK_RE: OnceLock<Regex> = OnceLock::new();
+// Matches ECMA-262 encodeURIComponent unescaped set: A-Za-z0-9-_.!~*'()
+const URI_COMPONENT_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'!')
+    .remove(b'~')
+    .remove(b'*')
+    .remove(b'\'')
+    .remove(b'(')
+    .remove(b')');
 
-async fn send_json(req: reqwest::RequestBuilder, label: &str) -> Result<Value, IwutError> {
-    let resp = req.send().await.map_err(|e| IwutError::Network {
-        detail: format!("{label} failed: {e}"),
-    })?;
-    if !resp.status().is_success() {
-        return Err(IwutError::Network {
-            detail: format!("{label} returned HTTP {}", resp.status()),
+static WEEK_MASK_RE: OnceLock<Regex> = OnceLock::new();
+static CN_EXAM_TIME_RE: OnceLock<Regex> = OnceLock::new();
+static ISO_EXAM_TIME_RE: OnceLock<Regex> = OnceLock::new();
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ParsedExamTime {
+    pub date: String,
+    pub start_time: String,
+    pub end_time: String,
+    pub start_at: String,
+    pub end_at: String,
+}
+
+pub fn parse_exam_time(raw: &str, strict_calendar: bool) -> ParsedExamTime {
+    let text = raw.trim();
+    if text.is_empty() || text == "null" || text == "-" {
+        return ParsedExamTime::default();
+    }
+    let cn_re = CN_EXAM_TIME_RE.get_or_init(|| {
+        Regex::new(r"^(\d{4})年(\d{1,2})月(\d{1,2})日\s+(\d{1,2}:\d{2})-(\d{1,2}:\d{2})")
+            .expect("valid CN exam time regex")
+    });
+    let iso_re = ISO_EXAM_TIME_RE.get_or_init(|| {
+        Regex::new(r"^(\d{4})-(\d{1,2})-(\d{1,2})(?:\[[^\]]+\])?\s+(\d{1,2}:\d{2})-(\d{1,2}:\d{2})")
+            .expect("valid ISO exam time regex")
+    });
+    let Some(caps) = cn_re.captures(text).or_else(|| iso_re.captures(text)) else {
+        return ParsedExamTime::default();
+    };
+    let (Ok(year), Ok(month), Ok(day)) = (
+        caps[1].parse::<i32>(),
+        caps[2].parse::<u32>(),
+        caps[3].parse::<u32>(),
+    ) else {
+        return ParsedExamTime::default();
+    };
+    if !is_valid_ymd(year, month, day) {
+        return ParsedExamTime::default();
+    }
+    let (Some(start_min), Some(end_min)) =
+        (parse_hhmm_minutes(&caps[4]), parse_hhmm_minutes(&caps[5]))
+    else {
+        return ParsedExamTime::default();
+    };
+    if strict_calendar && (caps.get(0).map(|m| m.as_str()) != Some(text) || start_min >= end_min) {
+        return ParsedExamTime::default();
+    }
+    let date = format!("{year:04}-{month:02}-{day:02}");
+    let start_time = format!("{:02}:{:02}", start_min / 60, start_min % 60);
+    let end_time = format!("{:02}:{:02}", end_min / 60, end_min % 60);
+    ParsedExamTime {
+        start_at: format!("{date}T{start_time}:00+08:00"),
+        end_at: format!("{date}T{end_time}:00+08:00"),
+        date,
+        start_time,
+        end_time,
+    }
+}
+
+pub fn parse_bachelor_course_rows(rows: &[Value]) -> Vec<CourseItem> {
+    let week_re = WEEK_MASK_RE.get_or_init(|| Regex::new("1+").expect("valid week mask regex"));
+    let mut courses = Vec::new();
+    for row in rows {
+        let name = clean_str(&row["KCM"]);
+        let day_of_week = parse_u8(&row["SKXQ"]);
+        let section_start = parse_u8(&row["KSJC"]);
+        let section_end = parse_u8(&row["JSJC"]);
+        if name.is_empty()
+            || !(1..=7).contains(&day_of_week)
+            || !(1..=MAX_SECTION).contains(&section_start)
+            || !(section_start..=MAX_SECTION).contains(&section_end)
+        {
+            continue;
+        }
+        let room = clean_str(&row["JASMC"]);
+        let teacher = clean_str(&row["SKJS"]);
+        let mask = row["SKZC"].as_str().unwrap_or_default();
+        for mat in week_re.find_iter(mask) {
+            let ws = mat.start() + 1;
+            let we = mat.end();
+            if !(1..=usize::from(MAX_WEEK)).contains(&ws)
+                || !(ws..=usize::from(MAX_WEEK)).contains(&we)
+            {
+                continue;
+            }
+            courses.push(CourseItem {
+                name: name.clone(),
+                room: room.clone(),
+                teacher: teacher.clone(),
+                day_of_week,
+                section_start,
+                section_end,
+                week_start: ws as u8,
+                week_end: we as u8,
+                start_time: None,
+                end_time: None,
+                time_mode: "sections".into(),
+                note: None,
+                seat: None,
+                source: "imported".into(),
+            });
+        }
+    }
+    courses
+}
+
+pub fn parse_bachelor_grade_rows(rows: &[Value]) -> Vec<GradeItem> {
+    let mut results = Vec::new();
+    for row in rows {
+        let term = clean_str(&row["XNXQDM_DISPLAY"]);
+        let course_name = clean_str(&row["KCM"]);
+        let course_code = clean_str(&row["XSKCH"]);
+        if term.is_empty() || (course_name.is_empty() && course_code.is_empty()) {
+            continue;
+        }
+        let retake_label = clean_str(&row["CXCKDM_DISPLAY"]);
+        let key = if course_code.is_empty() {
+            course_name.as_str()
+        } else {
+            course_code.as_str()
+        };
+        let id = [term.as_str(), key, retake_label.as_str()]
+            .into_iter()
+            .map(|part| utf8_percent_encode(part, URI_COMPONENT_ENCODE_SET).to_string())
+            .collect::<Vec<_>>()
+            .join("|");
+        results.push(GradeItem {
+            id,
+            term,
+            course_name,
+            course_code,
+            course_nature: clean_str(&row["KCXZDM_DISPLAY"]),
+            total_score: clean_str(&row["ZCJ"]),
+            credits: clean_str(&row["XF"]),
+            grade_point: parse_opt_f64(&row["JD"]),
+            retake_label,
         });
     }
-    resp.json().await.map_err(|e| IwutError::Parse {
+    results
+}
+
+pub fn parse_bachelor_exam_response(json: &Value) -> Result<Vec<ExamItem>, IwutError> {
+    let arranged = json
+        .get("arranged")
+        .and_then(Value::as_array)
+        .ok_or_else(|| IwutError::Parse {
+            detail: "missing arranged array in exam response".into(),
+        })?;
+    let not_arranged = json
+        .get("notArranged")
+        .and_then(Value::as_array)
+        .ok_or_else(|| IwutError::Parse {
+            detail: "missing notArranged array in exam response".into(),
+        })?;
+
+    let mut arranged_exams = Vec::with_capacity(arranged.len());
+    for (idx, row) in arranged.iter().enumerate() {
+        let (course_code, course_name) = require_bachelor_exam_row(row)?;
+        let sequence = clean_str(&row["KXH"]);
+        let idx_str = idx.to_string();
+        let id = [
+            course_code.as_str(),
+            sequence.as_str(),
+            course_name.as_str(),
+            idx_str.as_str(),
+        ]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+        let time = parse_exam_time(&clean_str(&row["KSSJMS"]), false);
+        arranged_exams.push(ExamItem {
+            id,
+            course_name,
+            course_code,
+            sequence,
+            raw_status: clean_str(&row["KSZT"]),
+            date: time.date,
+            start_time: time.start_time,
+            end_time: time.end_time,
+            start_at: time.start_at,
+            end_at: time.end_at,
+            location: clean_str(&row["JASMC"]),
+            seat: clean_str(&row["ZWH"]),
+            teacher: clean_str(&row["SKJS"]),
+            description: clean_str(&row["KSSM"]),
+            arranged: true,
+        });
+    }
+    arranged_exams.sort_by(|a, b| match (a.start_at.is_empty(), b.start_at.is_empty()) {
+        (true, true) => std::cmp::Ordering::Equal,
+        (true, false) => std::cmp::Ordering::Greater,
+        (false, true) => std::cmp::Ordering::Less,
+        (false, false) => a.start_at.cmp(&b.start_at),
+    });
+
+    for (idx, row) in not_arranged.iter().enumerate() {
+        let (course_code, course_name) = require_bachelor_exam_row(row)?;
+        let idx_str = idx.to_string();
+        let id = [course_code.as_str(), course_name.as_str(), idx_str.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("-");
+        arranged_exams.push(ExamItem {
+            id,
+            course_name,
+            course_code,
+            sequence: String::new(),
+            raw_status: String::new(),
+            date: String::new(),
+            start_time: String::new(),
+            end_time: String::new(),
+            start_at: String::new(),
+            end_at: String::new(),
+            location: String::new(),
+            seat: String::new(),
+            teacher: clean_str(&row["SKJS"]),
+            description: String::new(),
+            arranged: false,
+        });
+    }
+    Ok(arranged_exams)
+}
+
+fn require_bachelor_exam_row(row: &Value) -> Result<(String, String), IwutError> {
+    if !row.is_object() {
+        return Err(IwutError::Parse {
+            detail: "bachelor exam row must be an object".into(),
+        });
+    }
+    let course_code = clean_str(&row["KCH"]);
+    let course_name = clean_str(&row["KCM"]);
+    if course_code.is_empty() && course_name.is_empty() {
+        return Err(IwutError::Parse {
+            detail: "bachelor exam row missing KCH and KCM".into(),
+        });
+    }
+    Ok((course_code, course_name))
+}
+
+async fn send_json(
+    req: reqwest::RequestBuilder,
+    pin_failure: &PinFailureSlot,
+    label: &str,
+) -> Result<Value, IwutError> {
+    pin_failure.take();
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| map_reqwest_error(e, pin_failure, label))?;
+    ensure_allowed_whut_url(resp.url().as_str())?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(IwutError::Network {
+            detail: format!("{label} returned HTTP {status}"),
+        });
+    }
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| map_reqwest_error(e, pin_failure, &format!("{label} read failed")))?;
+    serde_json::from_str(&body).map_err(|e| IwutError::Parse {
         detail: format!("{label} JSON parse failed: {e}"),
     })
+}
+
+async fn fetch_current_user(
+    client: &reqwest::Client,
+    pin_failure: &PinFailureSlot,
+) -> Result<(String, String), IwutError> {
+    let user_json = send_json(
+        client.get(CURRENT_USER_URL).header("Fetch-Api", "true"),
+        pin_failure,
+        "currentUser.do",
+    )
+    .await?;
+    let datas = &user_json["datas"];
+    Ok((
+        clean_str(&datas["userId"]),
+        clean_str(&datas["welcomeInfo"]["xnxqdm"]),
+    ))
+}
+
+fn verify_expected_student_id(
+    student_id: &str,
+    expected_student_id: Option<&str>,
+) -> Result<(), IwutError> {
+    if let Some(exp) = expected_student_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if student_id != exp {
+            return Err(IwutError::Parse {
+                detail: "session student_id mismatch".into(),
+            });
+        }
+    }
+    Ok(())
 }
 
 pub async fn fetch_bachelor_schedule(
     client: &reqwest::Client,
     pin_failure: &PinFailureSlot,
     creds: &SecretCredentials,
+    visitor_id: &str,
+    expected_student_id: Option<&str>,
+    pending_sms: &mut Option<PendingSmsChallenge>,
 ) -> Result<TermSchedule, IwutError> {
-    let visitor_id = generate_synthetic_visitor_id();
-    let mut pending_sms = None;
     cas_login_for_service(
         client,
         pin_failure,
         creds,
-        &visitor_id,
+        visitor_id,
         BACHELOR_HOME_SERVICE,
-        &mut pending_sms,
+        pending_sms,
     )
     .await?;
 
+    pin_failure.take();
     let role_resp = client
-        .post("https://jwxt.whut.edu.cn/jwapp/sys/homeapp/api/home/changeAppRole.do?appRole=ef212c48c8f84be79acbd9d81b090f51")
+        .post(CHANGE_ROLE_URL)
         .header("Content-Type", "application/x-www-form-urlencoded")
         .send()
         .await
-        .map_err(|e| IwutError::Network { detail: format!("changeAppRole failed: {e}") })?;
+        .map_err(|e| map_reqwest_error(e, pin_failure, "changeAppRole.do"))?;
+    ensure_allowed_whut_url(role_resp.url().as_str())?;
     if !role_resp.status().is_success() {
         return Err(IwutError::Network {
-            detail: format!("changeAppRole returned HTTP {}", role_resp.status()),
+            detail: format!("changeAppRole.do returned HTTP {}", role_resp.status()),
         });
     }
 
-    let user_json = send_json(
-        client
-            .get("https://jwxt.whut.edu.cn/jwapp/sys/homeapp/api/home/currentUser.do")
-            .header("Fetch-Api", "true"),
-        "currentUser.do",
-    )
-    .await?;
-
-    let datas = &user_json["datas"];
-    let student_id = datas["userId"].as_str().unwrap_or_default().trim().to_string();
-    let term_code = datas["welcomeInfo"]["xnxqdm"]
-        .as_str()
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-
+    let (student_id, term_code) = fetch_current_user(client, pin_failure).await?;
     if student_id.is_empty() || term_code.is_empty() {
         return Err(IwutError::Parse {
             detail: "missing userId or xnxqdm in currentUser.do".into(),
         });
     }
+    verify_expected_student_id(&student_id, expected_student_id)?;
 
     let kcb_json = send_json(
         client
-            .post("https://jwxt.whut.edu.cn/jwapp/sys/kcbcxby/modules/xskcb/cxxskcb.do")
+            .post(COURSE_LIST_URL)
             .header("X-Requested-With", "XMLHttpRequest")
             .form(&[("XH", student_id.as_str()), ("XNXQDM", term_code.as_str())]),
+        pin_failure,
         "cxxskcb.do",
     )
     .await?;
@@ -97,34 +394,8 @@ pub async fn fetch_bachelor_schedule(
         .ok_or_else(|| IwutError::Parse {
             detail: "missing cxxskcb.rows".into(),
         })?;
-
-    let week_re = WEEK_MASK_RE.get_or_init(|| Regex::new("1+").expect("valid static regex"));
-    let mut courses = Vec::new();
-    for row in rows {
-        let mask = row["SKZC"].as_str().unwrap_or_default();
-        for mat in week_re.find_iter(mask) {
-            courses.push(CourseItem {
-                name: clean_str(&row["KCM"]),
-                room: clean_str(&row["JASMC"]),
-                teacher: clean_str(&row["SKJS"]),
-                day_of_week: parse_u8(&row["SKXQ"]),
-                section_start: parse_u8(&row["KSJC"]),
-                section_end: parse_u8(&row["JSJC"]),
-                week_start: (mat.start() + 1) as u8,
-                week_end: mat.end() as u8,
-                start_time: None,
-                end_time: None,
-                time_mode: "sections".into(),
-                note: None,
-                seat: None,
-                source: "bachelor".into(),
-            });
-        }
-    }
-
-    let term_start_date = fetch_term_start_date(client, &term_code)
-        .await
-        .unwrap_or_default();
+    let courses = parse_bachelor_course_rows(rows);
+    let term_start_date = fetch_term_start_date(client, pin_failure, &term_code).await?;
 
     Ok(TermSchedule {
         student_id,
@@ -134,55 +405,73 @@ pub async fn fetch_bachelor_schedule(
     })
 }
 
-async fn fetch_term_start_date(client: &reqwest::Client, term_code: &str) -> Option<String> {
+async fn fetch_term_start_date(
+    client: &reqwest::Client,
+    pin_failure: &PinFailureSlot,
+    term_code: &str,
+) -> Result<String, IwutError> {
     let parts: Vec<&str> = term_code.split('-').collect();
     if parts.len() < 3 {
-        return None;
+        return Ok(String::new());
     }
     let xn = format!("{}-{}", parts[0], parts[1]);
     let xq = parts[2];
-    let resp = send_json(
+    match send_json(
         client
-            .post("https://jwxt.whut.edu.cn/jwapp/sys/kcbcxby/modules/xskcb/cxxljc.do")
+            .post(TERM_START_URL)
             .header("X-Requested-With", "XMLHttpRequest")
             .form(&[("XN", xn.as_str()), ("XQ", xq)]),
+        pin_failure,
         "cxxljc.do",
     )
     .await
-    .ok()?;
-    let raw = resp["datas"]["cxxljc"]["rows"][0]["XQKSRQ"].as_str()?;
-    Some(raw.split_whitespace().next().unwrap_or_default().to_string())
+    {
+        Ok(resp) => Ok(resp["datas"]["cxxljc"]["rows"][0]["XQKSRQ"]
+            .as_str()
+            .and_then(|s| s.split_whitespace().next())
+            .unwrap_or_default()
+            .to_string()),
+        Err(err @ IwutError::CertificatePinMismatch { .. })
+        | Err(err @ IwutError::DisallowedHost { .. }) => Err(err),
+        Err(_) => Ok(String::new()),
+    }
 }
 
 pub async fn fetch_bachelor_grades(
     client: &reqwest::Client,
     pin_failure: &PinFailureSlot,
     creds: &SecretCredentials,
+    visitor_id: &str,
+    expected_student_id: Option<&str>,
+    pending_sms: &mut Option<PendingSmsChallenge>,
 ) -> Result<Vec<GradeItem>, IwutError> {
-    let visitor_id = generate_synthetic_visitor_id();
-    let mut pending_sms = None;
     cas_login_for_service(
         client,
         pin_failure,
         creds,
-        &visitor_id,
+        visitor_id,
         GRADE_SERVICE,
-        &mut pending_sms,
+        pending_sms,
     )
     .await?;
+
+    if expected_student_id.is_some_and(|s| !s.trim().is_empty()) {
+        let (student_id, _) = fetch_current_user(client, pin_failure).await?;
+        verify_expected_student_id(&student_id, expected_student_id)?;
+    }
 
     let query_setting = r#"[{"name":"SFYX","caption":"是否有效","linkOpt":"AND","builderList":"cbl_m_List","builder":"m_value_equal","value":"1","value_display":"是"},{"name":"SHOWMAXCJ","caption":"显示最高成绩","linkOpt":"AND","builderList":"cbl_String","builder":"equal","value":0,"value_display":"否"}]"#;
 
     let mut page_number: usize = 1;
-    let mut fetched_raw_count: usize = 0;
-    let mut results = Vec::new();
-    let mut total_size: usize = usize::MAX;
+    let mut raw_rows: Vec<Value> = Vec::new();
+    let mut total_size: Option<usize> = None;
+    let mut max_pages: usize = MAX_GRADE_PAGES;
 
-    while fetched_raw_count < total_size && page_number <= MAX_GRADE_PAGES {
+    while page_number <= max_pages {
         let page_str = page_number.to_string();
         let json = send_json(
             client
-                .post("https://jwxt.whut.edu.cn/jwapp/sys/cjcx/modules/cjcx/xscjcx.do")
+                .post(GRADE_LIST_URL)
                 .header("X-Requested-With", "XMLHttpRequest")
                 .form(&[
                     ("querySetting", query_setting),
@@ -191,6 +480,7 @@ pub async fn fetch_bachelor_grades(
                     ("pageSize", "100"),
                     ("pageNumber", page_str.as_str()),
                 ]),
+            pin_failure,
             "xscjcx.do",
         )
         .await?;
@@ -199,110 +489,73 @@ pub async fn fetch_bachelor_grades(
         let rows = page["rows"].as_array().ok_or_else(|| IwutError::Parse {
             detail: "missing xscjcx.rows".into(),
         })?;
-        total_size = page["totalSize"].as_u64().unwrap_or(rows.len() as u64) as usize;
+        if total_size.is_none() {
+            let total = parse_usize(&page["totalSize"]).unwrap_or(rows.len());
+            let page_size = parse_usize(&page["pageSize"])
+                .filter(|&v| v > 0)
+                .unwrap_or(100);
+            total_size = Some(total);
+            max_pages = total.div_ceil(page_size).clamp(1, MAX_GRADE_PAGES);
+        }
         if rows.is_empty() {
             break;
         }
-        fetched_raw_count += rows.len();
-
-        for row in rows {
-            let term = clean_str(&row["XNXQDM_DISPLAY"]);
-            let course_name = clean_str(&row["KCM"]);
-            let course_code = clean_str(&row["XSKCH"]);
-            let retake_label = clean_str(&row["CXCKDM_DISPLAY"]);
-            if term.is_empty() || (course_name.is_empty() && course_code.is_empty()) {
-                continue;
-            }
-            let id = format!(
-                "{}|{}|{}",
-                term,
-                if course_code.is_empty() { &course_name } else { &course_code },
-                retake_label
-            );
-            results.push(GradeItem {
-                id,
-                term,
-                course_name,
-                course_code,
-                course_nature: clean_str(&row["KCXZDM_DISPLAY"]),
-                total_score: clean_str(&row["ZCJ"]),
-                credits: clean_str(&row["XF"]),
-                grade_point: None,
-                retake_label,
-            });
+        raw_rows.extend(rows.iter().cloned());
+        if raw_rows.len() >= total_size.unwrap_or(0) {
+            break;
         }
-
         page_number += 1;
     }
 
-    Ok(results)
+    if raw_rows.len() < total_size.unwrap_or(0) {
+        return Err(IwutError::Parse {
+            detail: "incomplete grade response".into(),
+        });
+    }
+
+    Ok(parse_bachelor_grade_rows(&raw_rows))
 }
 
 pub async fn fetch_bachelor_exams(
     client: &reqwest::Client,
     pin_failure: &PinFailureSlot,
     creds: &SecretCredentials,
+    visitor_id: &str,
     term_code: &str,
+    pending_sms: &mut Option<PendingSmsChallenge>,
 ) -> Result<Vec<ExamItem>, IwutError> {
-    let visitor_id = generate_synthetic_visitor_id();
-    let mut pending_sms = None;
     cas_login_for_service(
         client,
         pin_failure,
         creds,
-        &visitor_id,
+        visitor_id,
         EXAM_SERVICE,
-        &mut pending_sms,
+        pending_sms,
     )
     .await?;
 
     let json = send_json(
         client
-            .post("https://jwxt.whut.edu.cn/jwapp/sys/wdkwapp/api/wdks/queryMyExamArrangeMent.do")
+            .post(EXAM_LIST_URL)
             .header("X-Requested-With", "XMLHttpRequest")
             .form(&[("XNXQDM", term_code)]),
+        pin_failure,
         "queryMyExamArrangeMent.do",
     )
     .await?;
 
-    let mut exams = Vec::new();
-    for (field, arranged) in [("arranged", true), ("notArranged", false)] {
-        if let Some(arr) = json[field].as_array() {
-            for row in arr {
-                let course_name = clean_str(&row["KCM"]);
-                let course_code = clean_str(&row["KCH"]);
-                if course_name.is_empty() && course_code.is_empty() {
-                    continue;
-                }
-                exams.push(ExamItem {
-                    id: String::new(),
-                    course_name,
-                    course_code,
-                    sequence: String::new(),
-                    raw_status: String::new(),
-                    date: String::new(),
-                    start_time: String::new(),
-                    end_time: String::new(),
-                    start_at: String::new(),
-                    end_at: String::new(),
-                    location: clean_str(&row["JASMC"]),
-                    seat: clean_str(&row["ZWH"]),
-                    teacher: String::new(),
-                    description: clean_str(&row["KSSJMS"]),
-                    arranged,
-                });
-            }
-        }
-    }
-
-    Ok(exams)
+    parse_bachelor_exam_response(&json)
 }
 
-fn clean_str(v: &Value) -> String {
+pub(crate) fn clean_str(v: &Value) -> String {
     match v {
         Value::String(s) => {
             let t = s.trim();
-            if t == "null" || t == "-" { String::new() } else { t.to_string() }
+            if t == "null" || t == "-" {
+                String::new()
+            } else {
+                t.to_string()
+            }
         }
         Value::Number(n) => n.to_string(),
         _ => String::new(),
@@ -311,8 +564,230 @@ fn clean_str(v: &Value) -> String {
 
 fn parse_u8(v: &Value) -> u8 {
     match v {
-        Value::Number(n) => n.as_u64().unwrap_or(0) as u8,
+        Value::Number(n) => n.as_u64().and_then(|u| u8::try_from(u).ok()).unwrap_or(0),
         Value::String(s) => s.trim().parse::<u8>().unwrap_or(0),
         _ => 0,
+    }
+}
+
+fn parse_usize(v: &Value) -> Option<usize> {
+    match v {
+        Value::Number(n) => n.as_u64().and_then(|u| usize::try_from(u).ok()),
+        Value::String(s) => s.trim().parse::<usize>().ok(),
+        _ => None,
+    }
+}
+
+fn parse_opt_f64(v: &Value) -> Option<f64> {
+    let parsed = match v {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => {
+            let t = s.trim();
+            if t.is_empty() || t == "null" || t == "-" {
+                None
+            } else {
+                t.parse::<f64>().ok()
+            }
+        }
+        _ => None,
+    };
+    parsed.filter(|f| f.is_finite())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn test_jwxt_skzc_bitmask_splits_non_contiguous_weeks_and_validates_bounds() {
+        let rows = vec![
+            json!({
+                "KCM": "高等数学A",
+                "JASMC": "鉴二-301",
+                "SKJS": "张老师",
+                "SKXQ": "1",
+                "KSJC": "1",
+                "JSJC": "2",
+                "SKZC": "10110"
+            }),
+            json!({
+                "KCM": "越界星期",
+                "JASMC": "A101",
+                "SKJS": "李老师",
+                "SKXQ": 8,
+                "KSJC": 1,
+                "JSJC": 2,
+                "SKZC": "1"
+            }),
+            json!({
+                "KCM": "越界节次",
+                "JASMC": "A102",
+                "SKJS": "王老师",
+                "SKXQ": 2,
+                "KSJC": 15,
+                "JSJC": 17,
+                "SKZC": "1"
+            }),
+            json!({
+                "KCM": "起止倒置",
+                "JASMC": "A103",
+                "SKJS": "赵老师",
+                "SKXQ": 2,
+                "KSJC": 4,
+                "JSJC": 3,
+                "SKZC": "1"
+            }),
+            json!({
+                "KCM": "越界周次",
+                "JASMC": "A104",
+                "SKJS": "钱老师",
+                "SKXQ": 3,
+                "KSJC": 1,
+                "JSJC": 2,
+                "SKZC": format!("{}1", "0".repeat(25))
+            }),
+            json!({
+                "KCM": "   ",
+                "JASMC": "A105",
+                "SKJS": "孙老师",
+                "SKXQ": 1,
+                "KSJC": 1,
+                "JSJC": 2,
+                "SKZC": "1"
+            }),
+            json!({
+                "KCM": "整数溢出防护",
+                "JASMC": "A106",
+                "SKJS": "周老师",
+                "SKXQ": 257,
+                "KSJC": 1,
+                "JSJC": 2,
+                "SKZC": "1"
+            }),
+        ];
+
+        let courses = parse_bachelor_course_rows(&rows);
+        assert_eq!(courses.len(), 2);
+        assert_eq!(
+            courses[0],
+            CourseItem {
+                name: "高等数学A".into(),
+                room: "鉴二-301".into(),
+                teacher: "张老师".into(),
+                day_of_week: 1,
+                section_start: 1,
+                section_end: 2,
+                week_start: 1,
+                week_end: 1,
+                start_time: None,
+                end_time: None,
+                time_mode: "sections".into(),
+                note: None,
+                seat: None,
+                source: "imported".into(),
+            }
+        );
+        assert_eq!(courses[1].week_start, 3);
+        assert_eq!(courses[1].week_end, 4);
+    }
+
+    #[test]
+    fn test_jwxt_exam_time_parser_supports_cn_and_iso_and_rejects_invalid_feb_31() {
+        assert_eq!(
+            parse_exam_time("2026年6月5日 9:00-11:00", true),
+            ParsedExamTime {
+                date: "2026-06-05".into(),
+                start_time: "09:00".into(),
+                end_time: "11:00".into(),
+                start_at: "2026-06-05T09:00:00+08:00".into(),
+                end_at: "2026-06-05T11:00:00+08:00".into(),
+            }
+        );
+        assert_eq!(
+            parse_exam_time("2026-6-15[星期一] 14:30-16:30", true),
+            ParsedExamTime {
+                date: "2026-06-15".into(),
+                start_time: "14:30".into(),
+                end_time: "16:30".into(),
+                start_at: "2026-06-15T14:30:00+08:00".into(),
+                end_at: "2026-06-15T16:30:00+08:00".into(),
+            }
+        );
+        assert_eq!(
+            parse_exam_time("2026-06-15 9:00-11:00 闭卷", false).start_at,
+            "2026-06-15T09:00:00+08:00"
+        );
+        assert_eq!(
+            parse_exam_time("2026-06-15 9:00-11:00 闭卷", true),
+            ParsedExamTime::default()
+        );
+        assert_eq!(
+            parse_exam_time("2026-02-31 09:00-11:00", false),
+            ParsedExamTime::default()
+        );
+        assert_eq!(
+            parse_exam_time("2026-02-31 09:00-11:00", true),
+            ParsedExamTime::default()
+        );
+        assert_eq!(
+            parse_exam_time("2026-06-15 11:00-09:00", true),
+            ParsedExamTime::default()
+        );
+    }
+
+    #[test]
+    fn test_jwxt_grade_parser_extracts_jd_and_percent_encoded_id() {
+        let rows = vec![
+            json!({
+                "XNXQDM_DISPLAY": "2025-2026-1",
+                "KCM": "数据结构与算法",
+                "XSKCH": "CS 101/A",
+                "KCXZDM_DISPLAY": "必修",
+                "ZCJ": "92",
+                "XF": "4.0",
+                "JD": "4.2",
+                "CXCKDM_DISPLAY": "初修"
+            }),
+            json!({
+                "XNXQDM_DISPLAY": "2025-2026-2",
+                "KCM": "离散数学",
+                "XSKCH": "",
+                "KCXZDM_DISPLAY": "选修",
+                "ZCJ": "85",
+                "XF": "3",
+                "JD": 3.5,
+                "CXCKDM_DISPLAY": "null"
+            }),
+            json!({
+                "XNXQDM_DISPLAY": "2025-2026-2",
+                "KCM": "体育",
+                "XSKCH": "PE101",
+                "KCXZDM_DISPLAY": "必修",
+                "ZCJ": "合格",
+                "XF": "1",
+                "JD": "-",
+                "CXCKDM_DISPLAY": ""
+            }),
+            json!({
+                "XNXQDM_DISPLAY": "",
+                "KCM": "无效行",
+                "XSKCH": "BAD"
+            }),
+        ];
+
+        let grades = parse_bachelor_grade_rows(&rows);
+        assert_eq!(grades.len(), 3);
+        assert_eq!(
+            grades[0].id,
+            "2025-2026-1|CS%20101%2FA|%E5%88%9D%E4%BF%AE"
+        );
+        assert_eq!(grades[0].grade_point, Some(4.2));
+        assert_eq!(
+            grades[1].id,
+            "2025-2026-2|%E7%A6%BB%E6%95%A3%E6%95%B0%E5%AD%A6|"
+        );
+        assert_eq!(grades[1].grade_point, Some(3.5));
+        assert_eq!(grades[2].grade_point, None);
     }
 }

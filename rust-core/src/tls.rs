@@ -299,6 +299,13 @@ pub fn build_wut_http_client(
     strict_pinning: bool,
     pin_failure: Arc<PinFailureSlot>,
 ) -> Result<reqwest::Client, IwutError> {
+    Ok(build_wut_http_client_with_jar(strict_pinning, pin_failure)?.0)
+}
+
+pub fn build_wut_http_client_with_jar(
+    strict_pinning: bool,
+    pin_failure: Arc<PinFailureSlot>,
+) -> Result<(reqwest::Client, Arc<reqwest::cookie::Jar>), IwutError> {
     let verifier = Arc::new(WutPinnedVerifier::new(
         strict_pinning,
         WHUT_CA_SPKI_PINS,
@@ -330,12 +337,13 @@ pub fn build_wut_http_client(
         attempt.follow()
     });
 
-    reqwest::Client::builder()
+    let jar = Arc::new(reqwest::cookie::Jar::default());
+    let client = reqwest::Client::builder()
         .use_preconfigured_tls(tls_config)
         .https_only(true)
         .no_proxy()
         .redirect(redirect_policy)
-        .cookie_store(true)
+        .cookie_provider(Arc::clone(&jar))
         .timeout(std::time::Duration::from_secs(20))
         .user_agent(
             "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
@@ -343,7 +351,8 @@ pub fn build_wut_http_client(
         .build()
         .map_err(|e| IwutError::Network {
             detail: format!("failed to construct HTTP client: {e}"),
-        })
+        })?;
+    Ok((client, jar))
 }
 
 #[cfg(test)]

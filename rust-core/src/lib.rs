@@ -2,14 +2,15 @@ use std::sync::Arc;
 
 pub mod cas;
 pub mod crypto;
-mod jwxt;
-mod lab;
+pub mod jwxt;
+pub mod lab;
 pub mod models;
 pub mod talent;
 pub mod time;
 pub mod tls;
+pub mod yjsgl;
 
-use crypto::SecretCredentials;
+use crypto::{generate_synthetic_visitor_id, SecretCredentials};
 use models::{CourseItem, ExamItem, GradeItem, IwutError, LabCaptcha, TermSchedule};
 use tls::{build_wut_http_client, PinFailureSlot};
 use tokio::runtime::Runtime;
@@ -43,8 +44,16 @@ impl IwutEngine {
         let creds = SecretCredentials::new(username, password);
         let pin_failure = Arc::new(PinFailureSlot::default());
         let client = build_wut_http_client(true, Arc::clone(&pin_failure))?;
-        self.rt
-            .block_on(jwxt::fetch_bachelor_schedule(&client, &pin_failure, &creds))
+        let visitor_id = generate_synthetic_visitor_id();
+        let mut pending_sms = None;
+        self.rt.block_on(jwxt::fetch_bachelor_schedule(
+            &client,
+            &pin_failure,
+            &creds,
+            &visitor_id,
+            None,
+            &mut pending_sms,
+        ))
     }
 
     pub fn fetch_bachelor_grades(
@@ -55,8 +64,16 @@ impl IwutEngine {
         let creds = SecretCredentials::new(username, password);
         let pin_failure = Arc::new(PinFailureSlot::default());
         let client = build_wut_http_client(true, Arc::clone(&pin_failure))?;
-        self.rt
-            .block_on(jwxt::fetch_bachelor_grades(&client, &pin_failure, &creds))
+        let visitor_id = generate_synthetic_visitor_id();
+        let mut pending_sms = None;
+        self.rt.block_on(jwxt::fetch_bachelor_grades(
+            &client,
+            &pin_failure,
+            &creds,
+            &visitor_id,
+            None,
+            &mut pending_sms,
+        ))
     }
 
     pub fn fetch_bachelor_exams(
@@ -68,17 +85,23 @@ impl IwutEngine {
         let creds = SecretCredentials::new(username, password);
         let pin_failure = Arc::new(PinFailureSlot::default());
         let client = build_wut_http_client(true, Arc::clone(&pin_failure))?;
+        let visitor_id = generate_synthetic_visitor_id();
+        let mut pending_sms = None;
         self.rt.block_on(jwxt::fetch_bachelor_exams(
             &client,
             &pin_failure,
             &creds,
+            &visitor_id,
             &term_code,
+            &mut pending_sms,
         ))
     }
 
     pub fn fetch_lab_captcha(&self) -> Result<LabCaptcha, IwutError> {
-        let client = build_wut_http_client(true, Arc::new(PinFailureSlot::default()))?;
-        self.rt.block_on(lab::fetch_lab_captcha(&client))
+        let pin_failure = Arc::new(PinFailureSlot::default());
+        let client = build_wut_http_client(true, Arc::clone(&pin_failure))?;
+        self.rt
+            .block_on(lab::fetch_lab_captcha(&client, &pin_failure))
     }
 
     pub fn fetch_lab_courses(
@@ -90,9 +113,11 @@ impl IwutEngine {
         term_start_date: String,
     ) -> Result<Vec<CourseItem>, IwutError> {
         let creds = SecretCredentials::new(username, password);
-        let client = build_wut_http_client(true, Arc::new(PinFailureSlot::default()))?;
+        let pin_failure = Arc::new(PinFailureSlot::default());
+        let client = build_wut_http_client(true, Arc::clone(&pin_failure))?;
         self.rt.block_on(lab::fetch_lab_courses(
             &client,
+            &pin_failure,
             &creds,
             &captcha_key,
             &captcha_code,
