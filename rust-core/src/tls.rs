@@ -82,6 +82,26 @@ pub fn spki_sha256_b64(cert: &CertificateDer<'_>) -> Result<String, TlsError> {
     Ok(BASE64.encode(Sha256::digest(parsed.public_key().raw)))
 }
 
+/// Computes the Base64 SHA-256 of a trust anchor's full DER `SubjectPublicKeyInfo`.
+/// `rustls::pki_types::TrustAnchor` stores SPKI contents without the outer ASN.1 `SEQUENCE` header.
+fn trust_anchor_spki_sha256_b64(ta: &rustls::pki_types::TrustAnchor<'_>) -> String {
+    let inner = ta.subject_public_key_info.as_ref();
+    let mut spki_der = Vec::with_capacity(4 + inner.len());
+    spki_der.push(0x30);
+    if inner.len() < 128 {
+        spki_der.push(inner.len() as u8);
+    } else if inner.len() < 256 {
+        spki_der.push(0x81);
+        spki_der.push(inner.len() as u8);
+    } else {
+        spki_der.push(0x82);
+        spki_der.push((inner.len() >> 8) as u8);
+        spki_der.push((inner.len() & 0xff) as u8);
+    }
+    spki_der.extend_from_slice(inner);
+    BASE64.encode(Sha256::digest(&spki_der))
+}
+
 pub fn verify_ov_organization(
     end_entity: &CertificateDer<'_>,
     expected_org: &str,
@@ -118,6 +138,7 @@ pub fn map_reqwest_error(
 #[derive(Debug)]
 struct WutPinnedVerifier {
     inner: Arc<WebPkiServerVerifier>,
+    pinned_root_verifier: Option<Arc<WebPkiServerVerifier>>,
     strict_pinning: bool,
     pins: &'static [&'static str],
     expected_org: &'static str,
@@ -135,13 +156,40 @@ impl WutPinnedVerifier {
         let mut root_store = RootCertStore::empty();
         root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         let provider = Arc::new(ring_crypto_provider());
-        let inner = WebPkiServerVerifier::builder_with_provider(Arc::new(root_store), provider)
-            .build()
-            .map_err(|e| IwutError::Crypto {
-                detail: format!("failed to build WebPKI verifier: {e}"),
-            })?;
+        let inner = WebPkiServerVerifier::builder_with_provider(
+            Arc::new(root_store),
+            Arc::clone(&provider),
+        )
+        .build()
+        .map_err(|e| IwutError::Crypto {
+            detail: format!("failed to build WebPKI verifier: {e}"),
+        })?;
+
+        let mut pinned_roots = RootCertStore::empty();
+        pinned_roots.extend(
+            webpki_roots::TLS_SERVER_ROOTS
+                .iter()
+                .filter(|ta| {
+                    let hash = trust_anchor_spki_sha256_b64(ta);
+                    pins.contains(&hash.as_str())
+                })
+                .cloned(),
+        );
+        let pinned_root_verifier = if pinned_roots.is_empty() {
+            None
+        } else {
+            Some(
+                WebPkiServerVerifier::builder_with_provider(Arc::new(pinned_roots), provider)
+                    .build()
+                    .map_err(|e| IwutError::Crypto {
+                        detail: format!("failed to build pinned-root WebPKI verifier: {e}"),
+                    })?,
+            )
+        };
+
         Ok(Self {
             inner,
+            pinned_root_verifier,
             strict_pinning,
             pins,
             expected_org,
@@ -154,7 +202,17 @@ impl WutPinnedVerifier {
         host: &str,
         end_entity: &CertificateDer<'_>,
         intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
     ) -> Result<(), TlsError> {
+        if verify_ov_organization(end_entity, self.expected_org).is_err() {
+            self.pin_failure.record(host.to_string());
+            return Err(TlsError::InvalidCertificate(
+                CertificateError::ApplicationVerificationFailure,
+            ));
+        }
+
         let mut pin_matched = false;
         for cert in std::iter::once(end_entity).chain(intermediates.iter()) {
             let spki = spki_sha256_b64(cert)?;
@@ -164,14 +222,20 @@ impl WutPinnedVerifier {
             }
         }
         if !pin_matched {
+            if let Some(ref root_verifier) = self.pinned_root_verifier {
+                if root_verifier
+                    .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+                    .is_ok()
+                {
+                    pin_matched = true;
+                }
+            }
+        }
+        if !pin_matched {
             self.pin_failure.record(host.to_string());
             return Err(TlsError::InvalidCertificate(
                 CertificateError::ApplicationVerificationFailure,
             ));
-        }
-        if let Err(err) = verify_ov_organization(end_entity, self.expected_org) {
-            self.pin_failure.record(host.to_string());
-            return Err(err);
         }
         Ok(())
     }
@@ -203,7 +267,7 @@ impl ServerCertVerifier for WutPinnedVerifier {
             now,
         )?;
         if self.strict_pinning {
-            self.verify_pins_and_org(&host, end_entity, intermediates)?;
+            self.verify_pins_and_org(&host, end_entity, intermediates, server_name, ocsp_response, now)?;
         }
         Ok(verified)
     }
@@ -407,9 +471,6 @@ RnIx
         let intermediate = decode_pem_der(WHUT_INTERMEDIATE_PEM);
 
         let intermediate_pin = spki_sha256_b64(&intermediate).expect("intermediate SPKI hash");
-        // Verify DigiCert Global Root G2 SPKI from webpki_roots::TLS_SERVER_ROOTS.
-        // rustls TrustAnchor stores SPKI contents without the outer ASN.1 SEQUENCE header;
-        // re-wrap it so the digest matches full DER SubjectPublicKeyInfo (like x509-parser).
         let digicert_g2 = webpki_roots::TLS_SERVER_ROOTS
             .iter()
             .find(|ta| {
@@ -417,21 +478,7 @@ RnIx
                 name.contains("DigiCert Global Root G2")
             })
             .expect("DigiCert Global Root G2 present in webpki_roots");
-        let g2_inner = digicert_g2.subject_public_key_info.as_ref();
-        let mut g2_spki_der = Vec::with_capacity(4 + g2_inner.len());
-        g2_spki_der.push(0x30);
-        if g2_inner.len() < 128 {
-            g2_spki_der.push(g2_inner.len() as u8);
-        } else if g2_inner.len() < 256 {
-            g2_spki_der.push(0x81);
-            g2_spki_der.push(g2_inner.len() as u8);
-        } else {
-            g2_spki_der.push(0x82);
-            g2_spki_der.push((g2_inner.len() >> 8) as u8);
-            g2_spki_der.push((g2_inner.len() & 0xff) as u8);
-        }
-        g2_spki_der.extend_from_slice(g2_inner);
-        let root_pin = BASE64.encode(Sha256::digest(&g2_spki_der));
+        let root_pin = trust_anchor_spki_sha256_b64(digicert_g2);
 
         assert!(
             verify_ov_organization(&leaf, WHUT_EXPECTED_ORG).is_ok(),
@@ -451,6 +498,9 @@ RnIx
             "DigiCert Global Root G2 SPKI SHA-256 ({root_pin}) must be in WHUT_CA_SPKI_PINS"
         );
 
+        let server_name = ServerName::try_from("zhlgd.whut.edu.cn").expect("valid DNS name");
+        let now = UnixTime::since_unix_epoch(std::time::Duration::from_secs(1_799_971_200));
+
         let slot = Arc::new(PinFailureSlot::default());
         let ok_verifier = WutPinnedVerifier::new(
             true,
@@ -460,7 +510,14 @@ RnIx
         )
         .expect("build ok verifier");
         ok_verifier
-            .verify_pins_and_org("zhlgd.whut.edu.cn", &leaf, std::slice::from_ref(&intermediate))
+            .verify_pins_and_org(
+                "zhlgd.whut.edu.cn",
+                &leaf,
+                std::slice::from_ref(&intermediate),
+                &server_name,
+                &[],
+                now,
+            )
             .expect("real WHUT chain must satisfy pins and OV org");
         assert_eq!(slot.take(), None);
 
@@ -472,7 +529,14 @@ RnIx
         )
         .expect("build bad verifier");
         assert!(bad_verifier
-            .verify_pins_and_org("zhlgd.whut.edu.cn", &leaf, std::slice::from_ref(&intermediate))
+            .verify_pins_and_org(
+                "zhlgd.whut.edu.cn",
+                &leaf,
+                std::slice::from_ref(&intermediate),
+                &server_name,
+                &[],
+                now,
+            )
             .is_err());
         assert_eq!(slot.take().as_deref(), Some("zhlgd.whut.edu.cn"));
 
@@ -490,5 +554,91 @@ RnIx
             matches!(mapped, IwutError::CertificatePinMismatch { ref host } if host == "jwxt.whut.edu.cn"),
             "expected CertificatePinMismatch, got {mapped:?}"
         );
+    }
+
+    #[test]
+    fn test_verify_server_cert_end_to_end_pinned_root_and_org_failures() {
+        let leaf = decode_pem_der(WHUT_LEAF_PEM);
+        let intermediate = decode_pem_der(WHUT_INTERMEDIATE_PEM);
+        let intermediates = std::slice::from_ref(&intermediate);
+        let server_name = ServerName::try_from("zhlgd.whut.edu.cn").expect("valid DNS name");
+        // 2027-01-15T00:00:00Z, inside cert_0 validity (2026-12-22..2027-07-08)
+        let now = UnixTime::since_unix_epoch(std::time::Duration::from_secs(1_799_971_200));
+        assert_eq!(
+            crate::time::epoch_ms_to_cst_ymd(1_799_971_200 * 1_000),
+            "2027-01-15"
+        );
+
+        let slot = Arc::new(PinFailureSlot::default());
+
+        // 1. Default dual pins (no root sent in intermediates)
+        let default_verifier = WutPinnedVerifier::new(
+            true,
+            WHUT_CA_SPKI_PINS,
+            WHUT_EXPECTED_ORG,
+            Arc::clone(&slot),
+        )
+        .expect("build default verifier");
+        assert!(default_verifier
+            .verify_server_cert(&leaf, intermediates, &server_name, &[], now)
+            .is_ok());
+        assert_eq!(slot.take(), None);
+
+        // 2. Intermediate pin only (no root sent)
+        let intermediate_only_verifier = WutPinnedVerifier::new(
+            true,
+            &["2tJ8M/9cRsT1fURyr1gOdW2fbIxW49qcEvw7Zfco3hM="],
+            WHUT_EXPECTED_ORG,
+            Arc::clone(&slot),
+        )
+        .expect("build intermediate-only verifier");
+        assert!(intermediate_only_verifier
+            .verify_server_cert(&leaf, intermediates, &server_name, &[], now)
+            .is_ok());
+        assert_eq!(slot.take(), None);
+
+        // 3. DigiCert Global Root G2 pin ONLY (simulates rotated intermediate; no root sent)
+        let root_only_verifier = WutPinnedVerifier::new(
+            true,
+            &["i7WTqTvh0OioIruIfFR4kMPnBqrS2rdiVPl/s2uC/CY="],
+            WHUT_EXPECTED_ORG,
+            Arc::clone(&slot),
+        )
+        .expect("build root-only verifier");
+        assert!(
+            root_only_verifier
+                .verify_server_cert(&leaf, intermediates, &server_name, &[], now)
+                .is_ok(),
+            "root-pin-only verifier must accept valid chain rooted at DigiCert Global Root G2 even when root cert is omitted"
+        );
+        assert_eq!(slot.take(), None);
+
+        // 4. Non-pinned dummy pin must fail and record host
+        let bad_pin_verifier = WutPinnedVerifier::new(
+            true,
+            &["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="],
+            WHUT_EXPECTED_ORG,
+            Arc::clone(&slot),
+        )
+        .expect("build bad-pin verifier");
+        assert!(matches!(
+            bad_pin_verifier.verify_server_cert(&leaf, intermediates, &server_name, &[], now),
+            Err(TlsError::InvalidCertificate(
+                CertificateError::ApplicationVerificationFailure
+            ))
+        ));
+        assert_eq!(slot.take().as_deref(), Some("zhlgd.whut.edu.cn"));
+
+        // 5. Valid pins with wrong expected OV org must fail and record host
+        let bad_org_verifier =
+            WutPinnedVerifier::new(true, WHUT_CA_SPKI_PINS, "Wrong Org", Arc::clone(&slot))
+                .expect("build bad-org verifier");
+        assert!(matches!(
+            bad_org_verifier.verify_server_cert(&leaf, intermediates, &server_name, &[], now),
+            Err(TlsError::InvalidCertificate(
+                CertificateError::ApplicationVerificationFailure
+            ))
+        ));
+        assert_eq!(slot.take().as_deref(), Some("zhlgd.whut.edu.cn"));
     }
 }
