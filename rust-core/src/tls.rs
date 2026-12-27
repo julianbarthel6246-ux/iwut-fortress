@@ -1,11 +1,14 @@
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use reqwest::redirect::Policy;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::WebPkiServerVerifier;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{ClientConfig, DigitallySignedStruct, Error as TlsError, RootCertStore, SignatureScheme};
+use rustls::{
+    CertificateError, ClientConfig, DigitallySignedStruct, Error as TlsError, RootCertStore,
+    SignatureScheme,
+};
 use sha2::{Digest, Sha256};
 use url::Url;
 use x509_parser::prelude::FromDer;
@@ -14,16 +17,39 @@ use crate::models::IwutError;
 
 static CRYPTO_PROVIDER_INIT: OnceLock<()> = OnceLock::new();
 
-const PINNED_SPKI_SHA256: &[(&str, &[&str])] = &[
-    ("zhlgd.whut.edu.cn", &[]),
-    ("jwxt.whut.edu.cn", &[]),
-    ("syjx.whut.edu.cn", &[]),
+pub const WHUT_CA_SPKI_PINS: &[&str] = &[
+    // DigiCert Basic OV G2 TLS CN RSA4096 SHA256 2022 CA1 (exp 2032-12-14), from cert_1.pem
+    "2tJ8M/9cRsT1fURyr1gOdW2fbIxW49qcEvw7Zfco3hM=",
+    // DigiCert Global Root G2 (exp 2038-01-15), verified against webpki_roots::TLS_SERVER_ROOTS
+    "i7WTqTvh0OioIruIfFR4kMPnBqrS2rdiVPl/s2uC/CY=",
 ];
+pub const WHUT_EXPECTED_ORG: &str = "武汉理工大学";
+
+// `ring` is kept intentionally (instead of aws-lc-rs) for clean Android cross-compilation.
+#[allow(deprecated)]
+fn ring_crypto_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
 
 fn ensure_crypto_provider() {
     CRYPTO_PROVIDER_INIT.get_or_init(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = ring_crypto_provider().install_default();
     });
+}
+
+#[derive(Debug, Default)]
+pub struct PinFailureSlot(Mutex<Option<String>>);
+
+impl PinFailureSlot {
+    pub fn record(&self, host: String) {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(host);
+    }
+
+    pub fn take(&self) -> Option<String> {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        guard.take()
+    }
 }
 
 pub fn is_allowed_whut_host(host: &str) -> bool {
@@ -50,48 +76,104 @@ pub fn ensure_allowed_whut_url(raw_url: &str) -> Result<Url, IwutError> {
     }
 }
 
+pub fn spki_sha256_b64(cert: &CertificateDer<'_>) -> Result<String, TlsError> {
+    let (_, parsed) = x509_parser::certificate::X509Certificate::from_der(cert.as_ref())
+        .map_err(|_| TlsError::InvalidCertificate(CertificateError::BadEncoding))?;
+    Ok(BASE64.encode(Sha256::digest(parsed.public_key().raw)))
+}
+
+pub fn verify_ov_organization(
+    end_entity: &CertificateDer<'_>,
+    expected_org: &str,
+) -> Result<(), TlsError> {
+    let (_, parsed) = x509_parser::certificate::X509Certificate::from_der(end_entity.as_ref())
+        .map_err(|_| TlsError::InvalidCertificate(CertificateError::BadEncoding))?;
+    let matched = parsed
+        .subject()
+        .iter_organization()
+        .any(|attr| attr.as_str().ok() == Some(expected_org));
+    if matched {
+        Ok(())
+    } else {
+        Err(TlsError::InvalidCertificate(
+            CertificateError::ApplicationVerificationFailure,
+        ))
+    }
+}
+
+pub fn map_reqwest_error(
+    err: reqwest::Error,
+    pin_failure: &PinFailureSlot,
+    context: &str,
+) -> IwutError {
+    if let Some(host) = pin_failure.take() {
+        IwutError::CertificatePinMismatch { host }
+    } else {
+        IwutError::Network {
+            detail: format!("{context}: {err}"),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct WutPinnedVerifier {
     inner: Arc<WebPkiServerVerifier>,
+    strict_pinning: bool,
+    pins: &'static [&'static str],
+    expected_org: &'static str,
+    pin_failure: Arc<PinFailureSlot>,
 }
 
 impl WutPinnedVerifier {
-    fn new() -> Result<Self, IwutError> {
+    fn new(
+        strict_pinning: bool,
+        pins: &'static [&'static str],
+        expected_org: &'static str,
+        pin_failure: Arc<PinFailureSlot>,
+    ) -> Result<Self, IwutError> {
         ensure_crypto_provider();
         let mut root_store = RootCertStore::empty();
         root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let inner = WebPkiServerVerifier::builder(Arc::new(root_store))
+        let provider = Arc::new(ring_crypto_provider());
+        let inner = WebPkiServerVerifier::builder_with_provider(Arc::new(root_store), provider)
             .build()
             .map_err(|e| IwutError::Crypto {
                 detail: format!("failed to build WebPKI verifier: {e}"),
             })?;
-        Ok(Self { inner })
+        Ok(Self {
+            inner,
+            strict_pinning,
+            pins,
+            expected_org,
+            pin_failure,
+        })
     }
 
-    fn check_spki_pin(host: &str, cert: &CertificateDer<'_>) -> Result<(), TlsError> {
-        let Some((_, pins)) = PINNED_SPKI_SHA256
-            .iter()
-            .find(|(pinned_host, _)| pinned_host.eq_ignore_ascii_case(host))
-        else {
-            return Ok(());
-        };
-        if pins.is_empty() {
-            return Ok(());
+    fn verify_pins_and_org(
+        &self,
+        host: &str,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+    ) -> Result<(), TlsError> {
+        let mut pin_matched = false;
+        for cert in std::iter::once(end_entity).chain(intermediates.iter()) {
+            let spki = spki_sha256_b64(cert)?;
+            if self.pins.iter().any(|expected| *expected == spki) {
+                pin_matched = true;
+                break;
+            }
         }
-
-        let (_, parsed) = x509_parser::certificate::X509Certificate::from_der(cert.as_ref())
-            .map_err(|_| TlsError::InvalidCertificate(rustls::CertificateError::BadEncoding))?;
-        let spki_raw = parsed.public_key().raw;
-        let digest = Sha256::digest(spki_raw);
-        let b64 = BASE64.encode(digest);
-
-        if pins.iter().any(|expected| *expected == b64) {
-            Ok(())
-        } else {
-            Err(TlsError::InvalidCertificate(
-                rustls::CertificateError::ApplicationVerificationFailure,
-            ))
+        if !pin_matched {
+            self.pin_failure.record(host.to_string());
+            return Err(TlsError::InvalidCertificate(
+                CertificateError::ApplicationVerificationFailure,
+            ));
         }
+        if let Err(err) = verify_ov_organization(end_entity, self.expected_org) {
+            self.pin_failure.record(host.to_string());
+            return Err(err);
+        }
+        Ok(())
     }
 }
 
@@ -106,17 +188,11 @@ impl ServerCertVerifier for WutPinnedVerifier {
     ) -> Result<ServerCertVerified, TlsError> {
         let host = match server_name {
             ServerName::DnsName(dns) => dns.as_ref().to_ascii_lowercase(),
-            _ => {
-                return Err(TlsError::InvalidCertificate(
-                    rustls::CertificateError::NotValidForName,
-                ))
-            }
+            _ => return Err(TlsError::InvalidCertificate(CertificateError::NotValidForName)),
         };
 
         if !is_allowed_whut_host(&host) {
-            return Err(TlsError::InvalidCertificate(
-                rustls::CertificateError::NotValidForName,
-            ));
+            return Err(TlsError::InvalidCertificate(CertificateError::NotValidForName));
         }
 
         let verified = self.inner.verify_server_cert(
@@ -126,7 +202,9 @@ impl ServerCertVerifier for WutPinnedVerifier {
             ocsp_response,
             now,
         )?;
-        Self::check_spki_pin(&host, end_entity)?;
+        if self.strict_pinning {
+            self.verify_pins_and_org(&host, end_entity, intermediates)?;
+        }
         Ok(verified)
     }
 
@@ -153,9 +231,22 @@ impl ServerCertVerifier for WutPinnedVerifier {
     }
 }
 
-pub fn build_wut_http_client() -> Result<reqwest::Client, IwutError> {
-    let verifier = Arc::new(WutPinnedVerifier::new()?);
-    let tls_config = ClientConfig::builder()
+pub fn build_wut_http_client(
+    strict_pinning: bool,
+    pin_failure: Arc<PinFailureSlot>,
+) -> Result<reqwest::Client, IwutError> {
+    let verifier = Arc::new(WutPinnedVerifier::new(
+        strict_pinning,
+        WHUT_CA_SPKI_PINS,
+        WHUT_EXPECTED_ORG,
+        pin_failure,
+    )?);
+    let provider = Arc::new(ring_crypto_provider());
+    let tls_config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| IwutError::Crypto {
+            detail: format!("failed to configure TLS protocol versions: {e}"),
+        })?
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_no_client_auth();
@@ -177,6 +268,8 @@ pub fn build_wut_http_client() -> Result<reqwest::Client, IwutError> {
 
     reqwest::Client::builder()
         .use_preconfigured_tls(tls_config)
+        .https_only(true)
+        .no_proxy()
         .redirect(redirect_policy)
         .cookie_store(true)
         .timeout(std::time::Duration::from_secs(20))
@@ -187,4 +280,215 @@ pub fn build_wut_http_client() -> Result<reqwest::Client, IwutError> {
         .map_err(|e| IwutError::Network {
             detail: format!("failed to construct HTTP client: {e}"),
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WHUT_LEAF_PEM: &str = "\
+-----BEGIN CERTIFICATE-----
+MIIHmjCCBYKgAwIBAgIQBXIU22Ie+8gBAcyTdbNH5DANBgkqhkiG9w0BAQsFADBk
+MQswCQYDVQQGEwJVUzEXMBUGA1UEChMORGlnaUNlcnQsIEluYy4xPDA6BgNVBAMT
+M0RpZ2lDZXJ0IEJhc2ljIE9WIEcyIFRMUyBDTiBSU0E0MDk2IFNIQTI1NiAyMDIy
+IENBMTAeFw0yNjEyMjIwMDAwMDBaFw0yNzA3MDgyMzU5NTlaMG4xCzAJBgNVBAYT
+AkNOMRIwEAYDVQQIDAnmuZbljJfnnIExEjAQBgNVBAcMCeatpuaxieW4gjEbMBkG
+A1UECgwS5q2m5rGJ55CG5bel5aSn5a2mMRowGAYDVQQDExF6aGxnZC53aHV0LmVk
+dS5jbjCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBAM1xu8zRU4Hi8wVM
+/oOL6dbbJhk2CHBYewQsjpnb8ooyzyhw1ZezNwgCgTdamwyPM8KnvANH2taY1Pa3
+oapUdDN2CPIJNSsxX48xwOLaQZ6fcoViOXTxavsLEK7S5M/GD0KUVIzm44ha9S9r
+6PBqz2MYQcjyi6Y2s2IH1gJS0T2mxf3k0jeevQioKt6ZZNfi6t96yLgAVGs2QgLk
+SjeGxFIsFaf163Djxxfw9Y88mvv/6t+TiTGQLReAfZg7UpwqhKaGt1gjTxrrSCzA
+8QCYC0jcJ9m2OP96q+/fmEa0x4o3GvZsDdX9J1jdWugyF9p+W58AQW/XuLWbBN3O
+t1iu3LsCAwEAAaOCAzwwggM4MB8GA1UdIwQYMBaAFKlIy6jYwieMMy/aZu4b3cDD
+ywdDMB0GA1UdDgQWBBQmt5v4u5l95voELpohbT9xQ8jT9zAcBgNVHREEFTATghF6
+aGxnZC53aHV0LmVkdS5jbjA+BgNVHSAENzA1MDMGBmeBDAECAjApMCcGCCsGAQUF
+BwIBFhtodHRwOi8vd3d3LmRpZ2ljZXJ0LmNvbS9DUFMwDgYDVR0PAQH/BAQDAgWg
+MBMGA1UdJQQMMAoGCCsGAQUFBwMBMFgGA1UdHwRRME8wTaBLoEmGR2h0dHA6Ly9j
+cmwuZGlnaWNlcnQuY24vRGlnaUNlcnRCYXNpY09WRzJUTFNDTlJTQTQwOTZTSEEy
+NTYyMDIyQ0ExLTcuY3JsMIGKBggrBgEFBQcBAQR+MHwwIwYIKwYBBQUHMAGGF2h0
+dHA6Ly9vY3NwLmRpZ2ljZXJ0LmNuMFUGCCsGAQUFBzAChklodHRwOi8vY2FjZXJ0
+cy5kaWdpY2VydC5jbi9EaWdpQ2VydEJhc2ljT1ZHMlRMU0NOUlNBNDA5NlNIQTI1
+NjIwMjJDQTEuY3J0MAwGA1UdEwEB/wQCMAAwggF8BgorBgEEAdZ5AgQCBIIBbASC
+AWgBZgB3AExj3JjlnB2riPYeij3ero+rRKM3e1+blMP7oZz8wb4mAAABoptHnmsA
+AAQDAEgwRgIhAPWm74u4zwb9TjL7lWnwinnhfUIknnsCjRqp5RHfvNMWAiEAsiin
+w3sKM4XcJC6oCq9fYszvM76cm3y4mw3yv+npUEQAdAA3qgfMIW8ubZGccJ0k2Pcx
+sA8rFHxiHMCRpfoahNgW3QAAAaKbR56dAAAEAwBFMEMCIG9NYmkRSNyiDSCldMa+
+zc9DaxQMsfeiJZjoW1wu2KMMAh8p2aE5EBxf6CKDniU6OlKySRhDVloWty6li+6b
+TN26AHUAH7D4qS2K3aEhd2wF4qouFbrLxitlOTaVV2qqtS4R0R0AAAGim0eeqwAA
+BAMARjBEAiBa1DhlQZLtFuwCE5M9LsITVhbNgxm+dLTTkf0j5xzKEwIgMrsr2/2W
+jv8AEJJqGTrb6IKqgHduTQuPZeY5fk00ZOMwDQYJKoZIhvcNAQELBQADggIBAHXy
+HmIqWM8GC9wEZuv1MSS5k73cAbqMgbHLCTog6mXYhcKyih9EfDOsJ0jIBt3Rk4bl
+ixTFiuYBm1SrCbHJhvV+9QixmUDuEwjjg3ApefjO+YcJWrPJj4Z/knbQro4Elf8G
+0uAakb4wtp8rKvhdzrZ7c70glp+YxHf6kWwx6qU5nCfpCDMoMGC6NLRY4TgQYlah
+AzgsRjCt0XBB5IFWJe5z94kz/ukgWREVKTa70L5AJFHmod1ASaVDgghXiFN25yXJ
+2RQiN1ZJvukCqm9+ZmYu6Q6DZTlFEU0tuEXSDL8gIeO5DdjPfTxOWIofQhoIEupw
+SDyGnA8id5dS9xba4/EReVihNTVLM0qp76dM3nmQIsGzuTeo9OuE4PCeoneoaxNn
+BcgfDCUQyFbPmTCVr28cVACmL5YoKEwr1trnT7+1vozc6LihLuU5tO2X4jIPJCbj
+fTQefVNKHDti7NGzqE4pH0eA+vBVV3Oi5V+xUf9rIMtZw21QzEGFYScTE9zYSbBQ
+/rzx8EF7S2Ceg6KQQ31QHBd1pR7ISpj9BluHLsqZ+pIFwtwza8bu819/CAHKDDb9
+HtqoVufIXltGtg1eIoVIiz22V97oUDmgGnH59h+4czZxt516nYMgPk0LtybWmsbL
+RxBm6hOTV/xLnADdiFUJFgZvEdZraqRALdvisN4F
+-----END CERTIFICATE-----";
+
+    const WHUT_INTERMEDIATE_PEM: &str = "\
+-----BEGIN CERTIFICATE-----
+MIIFzzCCBLegAwIBAgIQAjYYVzknV8fORjNsvEfNojANBgkqhkiG9w0BAQsFADBh
+MQswCQYDVQQGEwJVUzEVMBMGA1UEChMMRGlnaUNlcnQgSW5jMRkwFwYDVQQLExB3
+d3cuZGlnaWNlcnQuY29tMSAwHgYDVQQDExdEaWdpQ2VydCBHbG9iYWwgUm9vdCBH
+MjAeFw0yMjEyMTUwMDAwMDBaFw0zMjEyMTQyMzU5NTlaMGQxCzAJBgNVBAYTAlVT
+MRcwFQYDVQQKEw5EaWdpQ2VydCwgSW5jLjE8MDoGA1UEAxMzRGlnaUNlcnQgQmFz
+aWMgT1YgRzIgVExTIENOIFJTQTQwOTYgU0hBMjU2IDIwMjIgQ0ExMIICIjANBgkq
+hkiG9w0BAQEFAAOCAg8AMIICCgKCAgEAw8FFRmjJU2+0h9xSiBMtZfCuToihHrSN
+xN3xKE/ZBk6FABHdQIxh4gBLGd8EsmOTSVAJaZBlZmzPcsVQlI4Y4UcTG40ChuXV
+aXPNvBVB4MIcl+Dtc1HbZT8Z+J9Uz0LuoVuzeYM2zXVZZov27RQp+Xck1Y6Q8uqx
+J8KAMOcQd0VDHSBezxi8WUfp0XJYz7K0RIlCCDOahxAkX0oAVcGoV7p76eOyYGMN
+SLflu0u+cXYM1fezNLYNaJ4DHddf8rWiM0sbX8fc08+7ureYQ3ha2sohYMSRsO7X
+nc7qqquqiC8a+5kanpgrcL9utZg0eWkL183A3/INnuS7NUhMUH8pKyRLT2hLmC5F
+WOjms80A+oWTg+7bupexsZMZ5nKr1/1ojVyEDVt6xcSEfVsiwUaDzwwmDG029Tmd
+pRvixOb819tliHdKarquOzb1juGMJGTWZDMIlDeDFFP0fsW7KcykbFi83Pu7GORU
+BZ+9Y5Ctd+althC6ofcQDFfpPy9dcnNWVutTOF4Vd37BjXaMD4FZaKqXlGpymp9G
+L7WZXxAEhaFVgcyy2XjIqi3EV24T2yq9QndGEPytKDXIUca5iwkB1JQoqkewmN1R
+2gvgxLg1fsUpCp388Nb+2BU/w06dVBfMT+8mhJVzxBF9MLzGJQDM6Ol+tubddXIl
+oTA1JOE3ty0CAwEAAaOCAX4wggF6MBIGA1UdEwEB/wQIMAYBAf8CAQAwHQYDVR0O
+BBYEFKlIy6jYwieMMy/aZu4b3cDDywdDMB8GA1UdIwQYMBaAFE4iVCAYlebjbuYP
++vq5Eu0GF485MA4GA1UdDwEB/wQEAwIBhjAdBgNVHSUEFjAUBggrBgEFBQcDAQYI
+KwYBBQUHAwIwdAYIKwYBBQUHAQEEaDBmMCMGCCsGAQUFBzABhhdodHRwOi8vb2Nz
+cC5kaWdpY2VydC5jbjA/BggrBgEFBQcwAoYzaHR0cDovL2NhY2VydHMuZGlnaWNl
+cnQuY24vRGlnaUNlcnRHbG9iYWxSb290RzIuY3J0MEAGA1UdHwQ5MDcwNaAzoDGG
+L2h0dHA6Ly9jcmwuZGlnaWNlcnQuY24vRGlnaUNlcnRHbG9iYWxSb290RzIuY3Js
+MD0GA1UdIAQ2MDQwCwYJYIZIAYb9bAIBMAcGBWeBDAEBMAgGBmeBDAECATAIBgZn
+gQwBAgIwCAYGZ4EMAQIDMA0GCSqGSIb3DQEBCwUAA4IBAQCIXpce2HNRZ0LGsMRC
+4stXPPB1rKiCXrwInyW5P8iVKPdo2hH6UYb+TBNK1Ei/XI1AZWn/8S4ShZGEUiN0
+NO8nUzQkFWByD83sLuS9VhjWaA1OfrHPmv+N0/xd5dkNOwoXAtxBPPiTUfOLb4CO
+l5LfUNLRXzwci3hTt3WSjSPtImWWNSw1n/WF9M+/bmJC72w/13L0sKLRVdewDfZ7
+o8YIunhdgCYrzKVD3GkgWOFh3PstvQk5/wIPq+HzCCeknr44olCCgqcmJe6ec/xt
+lPy0JJaUBkxUEzYa4bErvvYeA7OgGmgbfJ/i8Mwpvo2Vk+/3Pw4O+Aol/XtSNkhw
+RnIx
+-----END CERTIFICATE-----";
+
+    fn decode_pem_der(pem: &str) -> CertificateDer<'static> {
+        let b64: String = pem
+            .lines()
+            .filter(|l| !l.trim().starts_with("-----"))
+            .collect();
+        CertificateDer::from(BASE64.decode(b64.as_bytes()).expect("valid PEM base64"))
+    }
+
+    #[test]
+    fn test_allowed_whut_hosts_and_https_only_urls() {
+        assert!(is_allowed_whut_host("whut.edu.cn"));
+        assert!(is_allowed_whut_host("zhlgd.whut.edu.cn"));
+        assert!(is_allowed_whut_host("YJSGL.WHUT.EDU.CN"));
+        assert!(!is_allowed_whut_host("whut.edu.cn.evil.com"));
+        assert!(!is_allowed_whut_host("evilwhut.edu.cn"));
+        assert!(!is_allowed_whut_host("tokenteam.net"));
+        assert!(!is_allowed_whut_host(""));
+
+        assert!(ensure_allowed_whut_url("https://zhlgd.whut.edu.cn/tpass/login").is_ok());
+        assert!(ensure_allowed_whut_url("https://YJSGL.WHUT.EDU.CN/").is_ok());
+        assert!(matches!(
+            ensure_allowed_whut_url("http://zhlgd.whut.edu.cn"),
+            Err(IwutError::DisallowedHost { .. })
+        ));
+        assert!(matches!(
+            ensure_allowed_whut_url("https://whut.edu.cn.evil.com/"),
+            Err(IwutError::DisallowedHost { .. })
+        ));
+        assert!(matches!(
+            ensure_allowed_whut_url("https://tokenteam.net/api"),
+            Err(IwutError::DisallowedHost { .. })
+        ));
+    }
+
+    #[test]
+    fn test_spki_pin_and_ov_org_verify_real_whut_certs_and_propagate_pin_mismatch() {
+        let leaf = decode_pem_der(WHUT_LEAF_PEM);
+        let intermediate = decode_pem_der(WHUT_INTERMEDIATE_PEM);
+
+        let intermediate_pin = spki_sha256_b64(&intermediate).expect("intermediate SPKI hash");
+        // Verify DigiCert Global Root G2 SPKI from webpki_roots::TLS_SERVER_ROOTS.
+        // rustls TrustAnchor stores SPKI contents without the outer ASN.1 SEQUENCE header;
+        // re-wrap it so the digest matches full DER SubjectPublicKeyInfo (like x509-parser).
+        let digicert_g2 = webpki_roots::TLS_SERVER_ROOTS
+            .iter()
+            .find(|ta| {
+                let name = String::from_utf8_lossy(ta.subject.as_ref());
+                name.contains("DigiCert Global Root G2")
+            })
+            .expect("DigiCert Global Root G2 present in webpki_roots");
+        let g2_inner = digicert_g2.subject_public_key_info.as_ref();
+        let mut g2_spki_der = Vec::with_capacity(4 + g2_inner.len());
+        g2_spki_der.push(0x30);
+        if g2_inner.len() < 128 {
+            g2_spki_der.push(g2_inner.len() as u8);
+        } else if g2_inner.len() < 256 {
+            g2_spki_der.push(0x81);
+            g2_spki_der.push(g2_inner.len() as u8);
+        } else {
+            g2_spki_der.push(0x82);
+            g2_spki_der.push((g2_inner.len() >> 8) as u8);
+            g2_spki_der.push((g2_inner.len() & 0xff) as u8);
+        }
+        g2_spki_der.extend_from_slice(g2_inner);
+        let root_pin = BASE64.encode(Sha256::digest(&g2_spki_der));
+
+        assert!(
+            verify_ov_organization(&leaf, WHUT_EXPECTED_ORG).is_ok(),
+            "leaf OV organization must match 武汉理工大学"
+        );
+        assert!(
+            verify_ov_organization(&leaf, "Wrong Org").is_err(),
+            "wrong OV organization must fail"
+        );
+
+        assert!(
+            WHUT_CA_SPKI_PINS.contains(&intermediate_pin.as_str()),
+            "cert_1 SPKI SHA-256 ({intermediate_pin}) must be in WHUT_CA_SPKI_PINS"
+        );
+        assert!(
+            WHUT_CA_SPKI_PINS.contains(&root_pin.as_str()),
+            "DigiCert Global Root G2 SPKI SHA-256 ({root_pin}) must be in WHUT_CA_SPKI_PINS"
+        );
+
+        let slot = Arc::new(PinFailureSlot::default());
+        let ok_verifier = WutPinnedVerifier::new(
+            true,
+            WHUT_CA_SPKI_PINS,
+            WHUT_EXPECTED_ORG,
+            Arc::clone(&slot),
+        )
+        .expect("build ok verifier");
+        ok_verifier
+            .verify_pins_and_org("zhlgd.whut.edu.cn", &leaf, std::slice::from_ref(&intermediate))
+            .expect("real WHUT chain must satisfy pins and OV org");
+        assert_eq!(slot.take(), None);
+
+        let bad_verifier = WutPinnedVerifier::new(
+            true,
+            &["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="],
+            WHUT_EXPECTED_ORG,
+            Arc::clone(&slot),
+        )
+        .expect("build bad verifier");
+        assert!(bad_verifier
+            .verify_pins_and_org("zhlgd.whut.edu.cn", &leaf, std::slice::from_ref(&intermediate))
+            .is_err());
+        assert_eq!(slot.take().as_deref(), Some("zhlgd.whut.edu.cn"));
+
+        // Re-record and verify map_reqwest_error yields CertificatePinMismatch
+        slot.record("jwxt.whut.edu.cn".into());
+        let client = build_wut_http_client(true, Arc::clone(&slot)).expect("build client");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let req_err = rt
+            .block_on(client.get("http://zhlgd.whut.edu.cn").send())
+            .expect_err("http URL must fail with https_only");
+        let mapped = map_reqwest_error(req_err, &slot, "test");
+        assert!(
+            matches!(mapped, IwutError::CertificatePinMismatch { ref host } if host == "jwxt.whut.edu.cn"),
+            "expected CertificatePinMismatch, got {mapped:?}"
+        );
+    }
 }

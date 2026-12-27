@@ -100,6 +100,11 @@ pub async fn fetch_bachelor_schedule(
                 section_end: parse_u8(&row["JSJC"]),
                 week_start: (mat.start() + 1) as u8,
                 week_end: mat.end() as u8,
+                start_time: None,
+                end_time: None,
+                time_mode: "sections".into(),
+                note: None,
+                seat: None,
                 source: "bachelor".into(),
             });
         }
@@ -199,6 +204,7 @@ pub async fn fetch_bachelor_grades(
                 course_nature: clean_str(&row["KCXZDM_DISPLAY"]),
                 total_score: clean_str(&row["ZCJ"]),
                 credits: clean_str(&row["XF"]),
+                grade_point: None,
                 retake_label,
             });
         }
@@ -235,11 +241,20 @@ pub async fn fetch_bachelor_exams(
                     continue;
                 }
                 exams.push(ExamItem {
+                    id: String::new(),
                     course_name,
                     course_code,
-                    exam_time: clean_str(&row["KSSJMS"]),
+                    sequence: String::new(),
+                    raw_status: String::new(),
+                    date: String::new(),
+                    start_time: String::new(),
+                    end_time: String::new(),
+                    start_at: String::new(),
+                    end_at: String::new(),
                     location: clean_str(&row["JASMC"]),
                     seat: clean_str(&row["ZWH"]),
+                    teacher: String::new(),
+                    description: clean_str(&row["KSSJMS"]),
                     arranged,
                 });
             }

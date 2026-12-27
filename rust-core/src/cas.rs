@@ -113,7 +113,7 @@ pub async fn cas_login_for_service(
         if body.contains("密码错误") || body.contains("Incorrect Password") {
             return Err(IwutError::InvalidCredentials);
         }
-        if body.contains("id="PM1"") || body.contains("id='PM1'") {
+        if body.contains("id=\"PM1\"") || body.contains("id='PM1'") {
             let tail = extract_sms_tail(&body);
             return Err(IwutError::SmsVerificationRequired { phone_tail: tail });
         }

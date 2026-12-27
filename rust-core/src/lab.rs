@@ -154,6 +154,11 @@ pub async fn fetch_lab_courses(
                 section_end,
                 week_start: week,
                 week_end: week,
+                start_time: None,
+                end_time: None,
+                time_mode: "sections".into(),
+                note: None,
+                seat: None,
                 source: "lab".into(),
             });
         }

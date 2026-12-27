@@ -1,13 +1,16 @@
+use std::sync::Arc;
+
 mod cas;
-mod crypto;
+pub mod crypto;
 mod jwxt;
 mod lab;
 pub mod models;
-mod tls;
+pub mod time;
+pub mod tls;
 
 use crypto::SecretCredentials;
 use models::{CourseItem, ExamItem, GradeItem, IwutError, LabCaptcha, TermSchedule};
-use tls::build_wut_http_client;
+use tls::{build_wut_http_client, PinFailureSlot};
 use tokio::runtime::Runtime;
 
 uniffi::setup_scaffolding!();
@@ -37,7 +40,7 @@ impl IwutEngine {
         password: String,
     ) -> Result<TermSchedule, IwutError> {
         let creds = SecretCredentials::new(username, password);
-        let client = build_wut_http_client()?;
+        let client = build_wut_http_client(true, Arc::new(PinFailureSlot::default()))?;
         self.rt
             .block_on(jwxt::fetch_bachelor_schedule(&client, &creds))
     }
@@ -48,7 +51,7 @@ impl IwutEngine {
         password: String,
     ) -> Result<Vec<GradeItem>, IwutError> {
         let creds = SecretCredentials::new(username, password);
-        let client = build_wut_http_client()?;
+        let client = build_wut_http_client(true, Arc::new(PinFailureSlot::default()))?;
         self.rt
             .block_on(jwxt::fetch_bachelor_grades(&client, &creds))
     }
@@ -60,13 +63,13 @@ impl IwutEngine {
         term_code: String,
     ) -> Result<Vec<ExamItem>, IwutError> {
         let creds = SecretCredentials::new(username, password);
-        let client = build_wut_http_client()?;
+        let client = build_wut_http_client(true, Arc::new(PinFailureSlot::default()))?;
         self.rt
             .block_on(jwxt::fetch_bachelor_exams(&client, &creds, &term_code))
     }
 
     pub fn fetch_lab_captcha(&self) -> Result<LabCaptcha, IwutError> {
-        let client = build_wut_http_client()?;
+        let client = build_wut_http_client(true, Arc::new(PinFailureSlot::default()))?;
         self.rt.block_on(lab::fetch_lab_captcha(&client))
     }
 
@@ -79,7 +82,7 @@ impl IwutEngine {
         term_start_date: String,
     ) -> Result<Vec<CourseItem>, IwutError> {
         let creds = SecretCredentials::new(username, password);
-        let client = build_wut_http_client()?;
+        let client = build_wut_http_client(true, Arc::new(PinFailureSlot::default()))?;
         self.rt.block_on(lab::fetch_lab_courses(
             &client,
             &creds,
