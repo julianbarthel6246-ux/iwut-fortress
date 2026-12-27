@@ -1,0 +1,5 @@
+-keep class com.sun.jna.** { *; }
+-keep class * implements com.sun.jna.** { *; }
+-keep class uniffi.iwut_core.** { *; }
+-keep class net.sqlcipher.** { *; }
+-dontwarn com.sun.jna.**

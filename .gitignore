@@ -1,0 +1,26 @@
+# Rust build artifacts
+rust-core/target/
+**/target/
+
+# Android / Gradle build artifacts
+android-app/.gradle/
+android-app/build/
+android-app/app/build/
+android-app/local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Signing / secrets
+*.keystore
+*.jks
+keystore.properties
+
+# IDE / local workspace artifacts
+.idea/
+*.iml
+.vscode/
+.superpowers/
+.DS_Store
+Thumbs.db

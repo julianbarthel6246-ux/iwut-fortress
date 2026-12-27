@@ -1,0 +1,157 @@
+package dev.iwut.fortress.wlan
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.Uri
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.Dns
+import okhttp3.FormBody
+import okhttp3.HttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.net.InetAddress
+import java.util.concurrent.TimeUnit
+
+enum class WlanStatus { CONNECTED, ALREADY_ONLINE, NOT_ON_WIFI, AUTH_FAILED, NETWORK_ERROR }
+
+data class WlanResult(val status: WlanStatus, val message: String? = null)
+
+class WlanAuthenticator(context: Context) {
+    private val cm = context.applicationContext
+        .getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+
+    fun login(username: String, password: String): WlanResult {
+        val wifi = findWifiNetwork() ?: return WlanResult(WlanStatus.NOT_ON_WIFI)
+        val client = OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .socketFactory(wifi.socketFactory)
+            .dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> =
+                    wifi.getAllByName(hostname).toList()
+            })
+            .cookieJar(InMemoryJar())
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+
+        val result = try {
+            val portal = probePortal(client)
+            if (portal == null) {
+                WlanResult(WlanStatus.ALREADY_ONLINE)
+            } else {
+                val csrf = fetchCsrf(client)
+                submitLogin(client, username, password, portal, csrf)
+            }
+        } catch (e: Exception) {
+            WlanResult(WlanStatus.NETWORK_ERROR, e.message)
+        }
+
+        // Notify Android ConnectivityManager so the OS clears captive-portal state immediately
+        val online = result.status == WlanStatus.CONNECTED || result.status == WlanStatus.ALREADY_ONLINE
+        runCatching { cm.reportNetworkConnectivity(wifi, online) }
+        return result
+    }
+
+    private fun findWifiNetwork(): Network? {
+        cm.activeNetwork?.let { active ->
+            val caps = cm.getNetworkCapabilities(active)
+            if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true &&
+                !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            ) {
+                return active
+            }
+        }
+        @Suppress("DEPRECATION")
+        return cm.allNetworks.firstOrNull { net ->
+            cm.getNetworkCapabilities(net)?.let { caps ->
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                    !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            } == true
+        }
+    }
+
+    private fun probePortal(client: OkHttpClient): Pair<String, String>? {
+        val req = Request.Builder()
+            .url(PROBE_URL)
+            .header("Host", "connect.rom.miui.com")
+            .header("Cache-Control", "no-cache")
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val location = resp.header("Location") ?: return null
+            val uri = Uri.parse(location)
+            if (uri.host != null && uri.host != GATEWAY_HOST) return null
+            val nasId = uri.getQueryParameter("nasId")
+                ?: uri.lastPathSegment?.takeIf { it.isNotBlank() }
+                ?: return null
+            return nasId to uri.getQueryParameter("switchip").orEmpty()
+        }
+    }
+
+    private fun fetchCsrf(client: OkHttpClient): String {
+        val req = Request.Builder().url("$GATEWAY/api/csrf-token").build()
+        client.newCall(req).execute().use { resp ->
+            check(resp.isSuccessful) { "CSRF HTTP ${resp.code}" }
+            val bodyStr = resp.body?.string()?.takeIf { it.isNotBlank() }
+                ?: error("Empty CSRF response")
+            return JSONObject(bodyStr).getString("csrf_token")
+        }
+    }
+
+    private fun submitLogin(
+        client: OkHttpClient,
+        username: String,
+        password: String,
+        portal: Pair<String, String>,
+        csrf: String,
+    ): WlanResult {
+        val form = FormBody.Builder()
+            .add("username", username)
+            .add("password", password)
+            .add("nasId", portal.first)
+            .add("switchip", portal.second)
+            .add("userIpv4", "")
+            .add("userMac", "")
+            .add("captcha", "")
+            .add("captchaId", "")
+            .build()
+        val req = Request.Builder()
+            .url("$GATEWAY/api/account/login")
+            .header("x-csrf-token", csrf)
+            .post(form)
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                return WlanResult(WlanStatus.NETWORK_ERROR, "HTTP ${resp.code}")
+            }
+            val bodyStr = resp.body?.string()?.takeIf { it.isNotBlank() }
+                ?: return WlanResult(WlanStatus.NETWORK_ERROR, "Empty login response")
+            val json = JSONObject(bodyStr)
+            val msg = json.optString("msg").takeIf { it.isNotBlank() }
+            return if (json.optInt("code", -1) == 0) {
+                WlanResult(WlanStatus.CONNECTED, msg)
+            } else {
+                WlanResult(WlanStatus.AUTH_FAILED, msg)
+            }
+        }
+    }
+
+    private class InMemoryJar : CookieJar {
+        private val store = mutableListOf<Cookie>()
+        override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+            store.removeAll { old -> cookies.any { it.name == old.name } }
+            store += cookies
+        }
+        override fun loadForRequest(url: HttpUrl): List<Cookie> = store.filter { it.matches(url) }
+    }
+
+    companion object {
+        private const val PROBE_URL = "http://223.5.5.5/generate_204"
+        private const val GATEWAY_HOST = "172.30.21.100"
+        private const val GATEWAY = "http://$GATEWAY_HOST"
+    }
+}
