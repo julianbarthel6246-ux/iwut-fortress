@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
-mod cas;
+pub mod cas;
 pub mod crypto;
 mod jwxt;
 mod lab;
 pub mod models;
+pub mod talent;
 pub mod time;
 pub mod tls;
 
@@ -40,9 +41,10 @@ impl IwutEngine {
         password: String,
     ) -> Result<TermSchedule, IwutError> {
         let creds = SecretCredentials::new(username, password);
-        let client = build_wut_http_client(true, Arc::new(PinFailureSlot::default()))?;
+        let pin_failure = Arc::new(PinFailureSlot::default());
+        let client = build_wut_http_client(true, Arc::clone(&pin_failure))?;
         self.rt
-            .block_on(jwxt::fetch_bachelor_schedule(&client, &creds))
+            .block_on(jwxt::fetch_bachelor_schedule(&client, &pin_failure, &creds))
     }
 
     pub fn fetch_bachelor_grades(
@@ -51,9 +53,10 @@ impl IwutEngine {
         password: String,
     ) -> Result<Vec<GradeItem>, IwutError> {
         let creds = SecretCredentials::new(username, password);
-        let client = build_wut_http_client(true, Arc::new(PinFailureSlot::default()))?;
+        let pin_failure = Arc::new(PinFailureSlot::default());
+        let client = build_wut_http_client(true, Arc::clone(&pin_failure))?;
         self.rt
-            .block_on(jwxt::fetch_bachelor_grades(&client, &creds))
+            .block_on(jwxt::fetch_bachelor_grades(&client, &pin_failure, &creds))
     }
 
     pub fn fetch_bachelor_exams(
@@ -63,9 +66,14 @@ impl IwutEngine {
         term_code: String,
     ) -> Result<Vec<ExamItem>, IwutError> {
         let creds = SecretCredentials::new(username, password);
-        let client = build_wut_http_client(true, Arc::new(PinFailureSlot::default()))?;
-        self.rt
-            .block_on(jwxt::fetch_bachelor_exams(&client, &creds, &term_code))
+        let pin_failure = Arc::new(PinFailureSlot::default());
+        let client = build_wut_http_client(true, Arc::clone(&pin_failure))?;
+        self.rt.block_on(jwxt::fetch_bachelor_exams(
+            &client,
+            &pin_failure,
+            &creds,
+            &term_code,
+        ))
     }
 
     pub fn fetch_lab_captcha(&self) -> Result<LabCaptcha, IwutError> {

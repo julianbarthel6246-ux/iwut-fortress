@@ -4,8 +4,9 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::cas::cas_login_for_service;
-use crate::crypto::SecretCredentials;
+use crate::crypto::{generate_synthetic_visitor_id, SecretCredentials};
 use crate::models::{CourseItem, ExamItem, GradeItem, IwutError, TermSchedule};
+use crate::tls::PinFailureSlot;
 
 const BACHELOR_HOME_SERVICE: &str =
     "https://jwxt.whut.edu.cn/jwapp/sys/homeapp/index.do?forceCas=1";
@@ -33,9 +34,20 @@ async fn send_json(req: reqwest::RequestBuilder, label: &str) -> Result<Value, I
 
 pub async fn fetch_bachelor_schedule(
     client: &reqwest::Client,
+    pin_failure: &PinFailureSlot,
     creds: &SecretCredentials,
 ) -> Result<TermSchedule, IwutError> {
-    cas_login_for_service(client, creds, BACHELOR_HOME_SERVICE).await?;
+    let visitor_id = generate_synthetic_visitor_id();
+    let mut pending_sms = None;
+    cas_login_for_service(
+        client,
+        pin_failure,
+        creds,
+        &visitor_id,
+        BACHELOR_HOME_SERVICE,
+        &mut pending_sms,
+    )
+    .await?;
 
     let role_resp = client
         .post("https://jwxt.whut.edu.cn/jwapp/sys/homeapp/api/home/changeAppRole.do?appRole=ef212c48c8f84be79acbd9d81b090f51")
@@ -144,9 +156,20 @@ async fn fetch_term_start_date(client: &reqwest::Client, term_code: &str) -> Opt
 
 pub async fn fetch_bachelor_grades(
     client: &reqwest::Client,
+    pin_failure: &PinFailureSlot,
     creds: &SecretCredentials,
 ) -> Result<Vec<GradeItem>, IwutError> {
-    cas_login_for_service(client, creds, GRADE_SERVICE).await?;
+    let visitor_id = generate_synthetic_visitor_id();
+    let mut pending_sms = None;
+    cas_login_for_service(
+        client,
+        pin_failure,
+        creds,
+        &visitor_id,
+        GRADE_SERVICE,
+        &mut pending_sms,
+    )
+    .await?;
 
     let query_setting = r#"[{"name":"SFYX","caption":"是否有效","linkOpt":"AND","builderList":"cbl_m_List","builder":"m_value_equal","value":"1","value_display":"是"},{"name":"SHOWMAXCJ","caption":"显示最高成绩","linkOpt":"AND","builderList":"cbl_String","builder":"equal","value":0,"value_display":"否"}]"#;
 
@@ -217,10 +240,21 @@ pub async fn fetch_bachelor_grades(
 
 pub async fn fetch_bachelor_exams(
     client: &reqwest::Client,
+    pin_failure: &PinFailureSlot,
     creds: &SecretCredentials,
     term_code: &str,
 ) -> Result<Vec<ExamItem>, IwutError> {
-    cas_login_for_service(client, creds, EXAM_SERVICE).await?;
+    let visitor_id = generate_synthetic_visitor_id();
+    let mut pending_sms = None;
+    cas_login_for_service(
+        client,
+        pin_failure,
+        creds,
+        &visitor_id,
+        EXAM_SERVICE,
+        &mut pending_sms,
+    )
+    .await?;
 
     let json = send_json(
         client
