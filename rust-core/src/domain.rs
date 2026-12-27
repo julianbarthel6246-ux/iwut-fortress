@@ -514,41 +514,36 @@ fn format_change_summary(change: &CourseChangeDetail) -> String {
     match (&change.previous, &change.current) {
         (Some(prev), Some(curr)) => {
             if prev.slot() == curr.slot() {
-                let weeks = format_weeks(&change.current_weeks);
-                if prev.room != curr.room && prev.teacher == curr.teacher {
+                if prev.room == curr.room && prev.teacher == curr.teacher {
                     format!(
-                        "{weeks} 教室变更：{} → {}",
-                        room_or_placeholder(&prev.room),
-                        room_or_placeholder(&curr.room)
-                    )
-                } else if prev.room == curr.room && prev.teacher != curr.teacher {
-                    format!(
-                        "{weeks} 教师变更：{} → {}",
-                        teacher_or_placeholder(&prev.teacher),
-                        teacher_or_placeholder(&curr.teacher)
+                        "周次调整：{} → {}",
+                        format_weeks(&change.previous_weeks),
+                        format_weeks(&change.current_weeks)
                     )
                 } else {
-                    format!(
-                        "{weeks} 教室/教师变更：{}({}) → {}({})",
-                        room_or_placeholder(&prev.room),
-                        teacher_or_placeholder(&prev.teacher),
-                        room_or_placeholder(&curr.room),
-                        teacher_or_placeholder(&curr.teacher)
-                    )
+                    let weeks = format_weeks(&change.current_weeks);
+                    if prev.room != curr.room && prev.teacher == curr.teacher {
+                        format!(
+                            "{weeks} 教室变更：{} → {}",
+                            room_or_placeholder(&prev.room),
+                            room_or_placeholder(&curr.room)
+                        )
+                    } else if prev.room == curr.room && prev.teacher != curr.teacher {
+                        format!(
+                            "{weeks} 教师变更：{} → {}",
+                            teacher_or_placeholder(&prev.teacher),
+                            teacher_or_placeholder(&curr.teacher)
+                        )
+                    } else {
+                        format!(
+                            "{weeks} 教室/教师变更：{}({}) → {}({})",
+                            room_or_placeholder(&prev.room),
+                            teacher_or_placeholder(&prev.teacher),
+                            room_or_placeholder(&curr.room),
+                            teacher_or_placeholder(&curr.teacher)
+                        )
+                    }
                 }
-            } else if prev.room == curr.room
-                && prev.teacher == curr.teacher
-                && prev.day == curr.day
-                && prev.section_start == curr.section_start
-                && prev.section_end == curr.section_end
-                && prev.start_time == curr.start_time
-                && prev.end_time == curr.end_time
-            {
-                format!(
-                    "周次调整：{} → {}",
-                    format_weeks(&change.previous_weeks),
-                    format_weeks(&change.current_weeks)
-                )
             } else {
                 let weeks = if change.previous_weeks == change.current_weeks {
                     format_weeks(&change.current_weeks)
@@ -939,6 +934,9 @@ mod tests {
         assert!(xiandai.summary.contains("周三"), "{}", xiandai.summary);
 
         let dawu = find("大物");
+        assert!(dawu.summary.contains("周次调整"), "{}", dawu.summary);
+        assert!(dawu.summary.contains("第7周"), "{}", dawu.summary);
+        assert!(dawu.summary.contains("第8周"), "{}", dawu.summary);
         let dawu_detail: serde_json::Value =
             serde_json::from_str(&dawu.detail_json).expect("valid detail_json");
         assert_eq!(dawu_detail[0]["previousWeeks"], serde_json::json!([7]));
