@@ -51,16 +51,31 @@ try {
         throw "Expected native library not found: $SoPath"
     }
 
-    Write-Host "[2/2] Generating UniFFI Kotlin bindings..."
+    Write-Host "[2/2] Building unstripped host cdylib and generating UniFFI Kotlin bindings..."
+    # Release arm64-v8a .so uses `strip = true`, which breaks uniffi-bindgen 0.28 ELF metadata discovery
+    # (exits 0 with zero generated files). Generate Kotlin bindings from the unstripped host cdylib.
+    cargo build --lib
+    if ($LASTEXITCODE -ne 0) {
+        throw "host cargo build --lib failed with exit code $LASTEXITCODE"
+    }
+    $HostLib = Join-Path $RustDir "target\debug\iwut_core.dll"
+    if (-not (Test-Path $HostLib)) {
+        throw "Expected host library not found: $HostLib"
+    }
     cargo run --bin uniffi-bindgen -- generate `
-        --library $SoPath `
+        --library $HostLib `
         --language kotlin `
         --out-dir $KtOut
     if ($LASTEXITCODE -ne 0) {
         throw "uniffi-bindgen generation failed with exit code $LASTEXITCODE"
     }
+    $KtFile = Join-Path $KtOut "uniffi\iwut_core\iwut_core.kt"
+    if (-not (Test-Path $KtFile)) {
+        throw "Expected generated Kotlin binding not found: $KtFile"
+    }
 
     Write-Host "Done. Native library -> $SoPath"
+    Write-Host "Done. Kotlin bindings -> $KtFile"
 } finally {
     Pop-Location
 }

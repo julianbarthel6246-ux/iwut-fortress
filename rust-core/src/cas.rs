@@ -323,6 +323,7 @@ pub async fn cas_login_for_service_opts(
         .send()
         .await
         .map_err(|e| map_reqwest_error(e, pin_failure, "CAS RSA fetch failed"))?;
+    ensure_allowed_whut_url(rsa_http.url().as_str())?;
     if !rsa_http.status().is_success() {
         return Err(IwutError::Network {
             detail: format!("CAS RSA returned HTTP {}", rsa_http.status()),
@@ -523,6 +524,7 @@ pub async fn cas_login_mobile(
     code: &str,
     service_url: &str,
     account: Option<&str>,
+    allow_root_404: bool,
 ) -> Result<(), IwutError> {
     ensure_allowed_whut_url(service_url)?;
     let random = random_param();
@@ -569,8 +571,11 @@ pub async fn cas_login_mobile(
                 .await
                 .map_err(|e| map_reqwest_error(e, pin_failure, "CAS mobile redirect failed"))?;
             let follow_status = follow_resp.status();
-            ensure_allowed_whut_url(follow_resp.url().as_str())?;
-            if !follow_status.is_success() {
+            let follow_url = follow_resp.url().clone();
+            ensure_allowed_whut_url(follow_url.as_str())?;
+            if !follow_status.is_success()
+                && !is_recoverable_root_404(&follow_url, follow_status, allow_root_404)
+            {
                 return Err(IwutError::Network {
                     detail: format!("CAS mobile redirect returned HTTP {follow_status}"),
                 });

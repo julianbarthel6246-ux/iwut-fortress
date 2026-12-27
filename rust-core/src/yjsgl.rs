@@ -114,6 +114,43 @@ fn encode_uri_compat(input: &str) -> String {
     out
 }
 
+/// Exact JS `decodeURI()`-compatible decoder: leaves percent-encoded URI-reserved
+/// characters (`# $ & + , / : ; = ? @`) intact (case-insensitive hex).
+fn decode_uri_compat(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                let decoded = (hi << 4) | lo;
+                if matches!(
+                    decoded,
+                    b'#' | b'$' | b'&' | b'+' | b',' | b'/' | b':' | b';' | b'=' | b'?' | b'@'
+                ) {
+                    out.extend_from_slice(&bytes[i..i + 3]);
+                } else {
+                    out.push(decoded);
+                }
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
 /// Mirrors live `jQueryHelper.DataEncode`: skips empty or already-`encode_`-prefixed strings.
 pub fn encode_yjs_param(value: &str) -> String {
     if value.is_empty() || value.starts_with("encode_") {
@@ -130,7 +167,7 @@ pub fn build_signed_ajax_request(
     csrf_cookie: &str,
     raw_params: &[(&str, &str)],
 ) -> SignedAjaxRequest {
-    let csrf_decoded = percent_decode_str(csrf_cookie).decode_utf8_lossy();
+    let csrf_decoded = decode_uri_compat(csrf_cookie);
     let cft = hex::encode(Md5::digest(csrf_decoded.as_bytes()));
     let escaped_template = js_escape(uri_template);
     let base_query = format!(
@@ -726,6 +763,21 @@ mod tests {
         assert_eq!(
             req2.url,
             "https://yjsgl.whut.edu.cn/Ajax.ashx?Y-UriTemplate=UserService/getLoggedInUser&Y-Method=POST&Y-menuid=&Y-cft=4f41243847da693a4f356c0486114bc6&Y-sign=2591ae1f0b6c5df5020bd36b3c7d3204"
+        );
+
+        // decodeURI semantics: URI-reserved percent escapes stay literal in Y-cft
+        let reserved_csrf = "tok%2Bval%2Fend%3D1%23%24%26%2C%3A%3B%3F%40%2b";
+        let expected_cft = hex::encode(Md5::digest(reserved_csrf.as_bytes()));
+        let req3 = build_signed_ajax_request(
+            "UserService/getLoggedInUser",
+            "POST",
+            reserved_csrf,
+            &[],
+        );
+        assert!(
+            req3.url.contains(&format!("&Y-cft={expected_cft}&")),
+            "expected Y-cft={expected_cft} in {}",
+            req3.url
         );
     }
 

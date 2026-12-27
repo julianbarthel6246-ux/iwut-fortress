@@ -40,10 +40,25 @@ echo "[1/2] Building Rust core for arm64-v8a..."
 cd "$RUST_DIR"
 cargo ndk -t arm64-v8a -o "$JNI_OUT" build --release
 
-echo "[2/2] Generating UniFFI Kotlin bindings..."
+echo "[2/2] Building unstripped host cdylib and generating UniFFI Kotlin bindings..."
+cargo build --lib
+if [[ -f "$RUST_DIR/target/debug/iwut_core.dll" ]]; then
+  HOST_LIB="$RUST_DIR/target/debug/iwut_core.dll"
+elif [[ -f "$RUST_DIR/target/debug/libiwut_core.dylib" ]]; then
+  HOST_LIB="$RUST_DIR/target/debug/libiwut_core.dylib"
+else
+  HOST_LIB="$RUST_DIR/target/debug/libiwut_core.so"
+fi
 cargo run --bin uniffi-bindgen -- generate \
-  --library "$JNI_OUT/arm64-v8a/libiwut_core.so" \
+  --library "$HOST_LIB" \
   --language kotlin \
   --out-dir "$KT_OUT"
 
+KT_FILE="$KT_OUT/uniffi/iwut_core/iwut_core.kt"
+if [[ ! -f "$KT_FILE" ]]; then
+  echo "Expected generated Kotlin binding not found: $KT_FILE" >&2
+  exit 1
+fi
+
 echo "Done. Native library -> $JNI_OUT/arm64-v8a/libiwut_core.so"
+echo "Done. Kotlin bindings -> $KT_FILE"
