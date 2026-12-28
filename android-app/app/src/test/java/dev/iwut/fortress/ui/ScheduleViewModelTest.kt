@@ -311,6 +311,163 @@ class ScheduleViewModelTest {
         assertEquals(SyncState.Idle, viewModel.uiState.value.syncState)
     }
 
+    @Test
+    fun test_cold_launch_advances_selected_week_to_current_actual_week() = runTest {
+        val bridge = FakeCampusBridge()
+        val sessionLock = SessionLockManager(vault = vault, scope = this)
+        val repo = CampusRepository(
+            db = db,
+            vault = vault,
+            sessionLock = sessionLock,
+            bridge = bridge,
+        )
+        repo.ensureDefaults()
+
+        // Cold launch before Room emits any profile: defaults to week 1 without pinning.
+        val week3Ms = 1_773_619_200_000L // 2026-03-16 00:00:00 UTC -> Week 3 for termStart 2026-03-02
+        val viewModel = ScheduleViewModel(
+            repository = repo,
+            parseShare = { IsolatedShareResult.Error("unused") },
+            clockMs = { week3Ms },
+        )
+        assertEquals(1, viewModel.uiState.value.selectedWeek)
+
+        db.campusDao().upsertProfile(
+            UserProfileEntity(
+                studentId = "20230001",
+                name = "测试",
+                cardId = "10001",
+                college = "计算机学院",
+                eduLevel = "本科",
+                academicSystem = "BACHELOR",
+                termCode = "2025-2026-2",
+                termStartDate = "2026-03-02",
+                lastSyncedAt = 1L,
+            ),
+        )
+
+        awaitUntil { viewModel.uiState.value.profile != null }
+        assertEquals(3, viewModel.uiState.value.currentActualWeek)
+        assertEquals(3, viewModel.uiState.value.selectedWeek)
+    }
+
+    @Test
+    fun test_empty_sms_and_lab_captcha_preserve_active_challenge_with_inline_error() = runTest {
+        val bridge = FakeCampusBridge().apply {
+            scheduleError = IwutException.SmsVerificationRequired("8899")
+            nextLabCaptcha = LabCaptcha("k-lab-42", "data:image/png;base64,")
+        }
+        val sessionLock = SessionLockManager(vault = vault, scope = this)
+        val repo = CampusRepository(
+            db = db,
+            vault = vault,
+            sessionLock = sessionLock,
+            bridge = bridge,
+        )
+        repo.ensureDefaults()
+        db.campusDao().upsertProfile(
+            UserProfileEntity(
+                studentId = "20230001",
+                name = "测试",
+                cardId = "10001",
+                college = "计算机学院",
+                eduLevel = "本科",
+                academicSystem = "BACHELOR",
+                termCode = "2025-2026-2",
+                termStartDate = "2026-03-02",
+                lastSyncedAt = 1L,
+            ),
+        )
+
+        val viewModel = ScheduleViewModel(
+            repository = repo,
+            parseShare = { IsolatedShareResult.Error("unused") },
+        )
+        awaitUntil { viewModel.uiState.value.profile != null }
+
+        // 1. Empty SMS code preserves active SmsChallenge with inline error.
+        viewModel.syncAcademicSchedule(
+            usernameBytes = "20230001".toByteArray(Charsets.UTF_8),
+            passwordBytes = "secret".toByteArray(Charsets.UTF_8),
+        )
+        awaitUntil { viewModel.uiState.value.syncState is SyncState.SmsChallenge }
+        viewModel.submitSmsCode("   ")
+        val smsAfterEmpty = viewModel.uiState.value.syncState as SyncState.SmsChallenge
+        assertEquals("8899", smsAfterEmpty.phoneTail)
+        assertTrue(!smsAfterEmpty.errorMessage.isNullOrBlank())
+
+        // 2. Empty Lab captcha preserves active LabCaptchaPrompt and does NOT save Lab credentials.
+        viewModel.startLabSync()
+        awaitUntil { viewModel.uiState.value.syncState is SyncState.LabCaptchaPrompt }
+        viewModel.submitLabSync(
+            usernameBytes = "lab_user".toByteArray(Charsets.UTF_8),
+            passwordBytes = "lab_pass".toByteArray(Charsets.UTF_8),
+            captchaKey = "k-lab-42",
+            captchaCode = "   ",
+        )
+        awaitUntil {
+            val s = viewModel.uiState.value.syncState
+            s is SyncState.LabCaptchaPrompt && !s.errorMessage.isNullOrBlank()
+        }
+        val labAfterEmpty = viewModel.uiState.value.syncState as SyncState.LabCaptchaPrompt
+        assertEquals("k-lab-42", labAfterEmpty.captcha.key)
+        assertFalse(vault.hasSecret(StrongBoxVault.SLOT_LAB_USER))
+        assertFalse(vault.hasSecret(StrongBoxVault.SLOT_LAB_PASS))
+    }
+
+    @Test
+    fun test_new_cas_credentials_always_rebind_profile_even_when_old_profile_exists() = runTest {
+        val bridge = FakeCampusBridge().apply {
+            nextProfile = StudentProfile(
+                studentId = "20249999",
+                name = "新同学",
+                cardId = "20002",
+                college = "自动化学院",
+                eduLevel = "硕士",
+                academicSystem = uniffi.iwut_core.AcademicSystem.MASTER,
+            )
+        }
+        val sessionLock = SessionLockManager(vault = vault, scope = this)
+        val repo = CampusRepository(
+            db = db,
+            vault = vault,
+            sessionLock = sessionLock,
+            bridge = bridge,
+        )
+        repo.ensureDefaults()
+        db.campusDao().upsertProfile(
+            UserProfileEntity(
+                studentId = "20230001",
+                name = "旧同学",
+                cardId = "10001",
+                college = "计算机学院",
+                eduLevel = "本科",
+                academicSystem = "BACHELOR",
+                termCode = "2025-2026-2",
+                termStartDate = "2026-03-02",
+                lastSyncedAt = 1L,
+            ),
+        )
+
+        val viewModel = ScheduleViewModel(
+            repository = repo,
+            parseShare = { IsolatedShareResult.Error("unused") },
+        )
+        awaitUntil { viewModel.uiState.value.profile?.studentId == "20230001" }
+
+        viewModel.syncAcademicSchedule(
+            usernameBytes = "20249999".toByteArray(Charsets.UTF_8),
+            passwordBytes = "newpass".toByteArray(Charsets.UTF_8),
+        )
+        awaitUntil { viewModel.uiState.value.syncState is SyncState.Success }
+
+        assertEquals(1, bridge.bindProfileCallCount)
+        assertTrue(bridge.fetchMasterScheduleCalled)
+        val updated = db.campusDao().getProfile()
+        assertEquals("20249999", updated?.studentId)
+        assertEquals("MASTER", updated?.academicSystem)
+    }
+
     private fun awaitUntil(timeoutMs: Long = 5_000L, predicate: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
@@ -363,16 +520,22 @@ class ScheduleViewModelTest {
 
     private class FakeCampusBridge : CampusProtocolBridge {
         var scheduleError: Throwable? = null
+        var nextLabCaptcha: LabCaptcha = LabCaptcha("k", "data:image/png;base64,")
+        var nextProfile: StudentProfile = StudentProfile(
+            studentId = "20230001",
+            name = "测试",
+            cardId = "10001",
+            college = "计算机学院",
+            eduLevel = "本科",
+            academicSystem = uniffi.iwut_core.AcademicSystem.BACHELOR,
+        )
+        var bindProfileCallCount: Int = 0
+        var fetchMasterScheduleCalled: Boolean = false
 
-        override suspend fun bindProfile(username: ByteArray, password: ByteArray): StudentProfile =
-            StudentProfile(
-                studentId = "20230001",
-                name = "测试",
-                cardId = "10001",
-                college = "计算机学院",
-                eduLevel = "本科",
-                academicSystem = uniffi.iwut_core.AcademicSystem.BACHELOR,
-            )
+        override suspend fun bindProfile(username: ByteArray, password: ByteArray): StudentProfile {
+            bindProfileCallCount += 1
+            return nextProfile
+        }
 
         override suspend fun clearSession() = Unit
 
@@ -382,7 +545,7 @@ class ScheduleViewModelTest {
             expectedStudentId: String?,
         ): TermSchedule {
             scheduleError?.let { throw it }
-            return TermSchedule("20230001", "2025-2026-2", "2026-03-02", emptyList())
+            return TermSchedule(expectedStudentId ?: "20230001", "2025-2026-2", "2026-03-02", emptyList())
         }
 
         override suspend fun fetchMasterSchedule(
@@ -390,8 +553,9 @@ class ScheduleViewModelTest {
             password: ByteArray,
             expectedStudentId: String?,
         ): TermSchedule {
+            fetchMasterScheduleCalled = true
             scheduleError?.let { throw it }
-            return TermSchedule("20230001", "2025-2026-2", "2026-03-02", emptyList())
+            return TermSchedule(expectedStudentId ?: "20249999", "2025-2026-2", "2026-03-02", emptyList())
         }
 
         override suspend fun fetchBachelorGrades(
@@ -412,7 +576,7 @@ class ScheduleViewModelTest {
             expectedStudentId: String?,
         ): List<ExamItem> = emptyList()
 
-        override suspend fun fetchLabCaptcha(): LabCaptcha = LabCaptcha("k", "data:image/png;base64,")
+        override suspend fun fetchLabCaptcha(): LabCaptcha = nextLabCaptcha
 
         override suspend fun fetchLabCourses(
             username: ByteArray,

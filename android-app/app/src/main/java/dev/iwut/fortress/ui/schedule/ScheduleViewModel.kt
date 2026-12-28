@@ -79,9 +79,13 @@ sealed interface SyncState {
     data class SmsChallenge(
         val phoneTail: String,
         val pendingAction: PendingSyncAction = PendingSyncAction.SYNC_SCHEDULE,
+        val errorMessage: String? = null,
     ) : SyncState
     data class MobileAuth(val state: MobileAuthState) : SyncState
-    data class LabCaptchaPrompt(val captcha: LabCaptcha) : SyncState
+    data class LabCaptchaPrompt(
+        val captcha: LabCaptcha,
+        val errorMessage: String? = null,
+    ) : SyncState
     data class Error(val message: String) : SyncState
     data class Success(val message: String) : SyncState
 }
@@ -210,12 +214,13 @@ class ScheduleViewModel(
         viewModelScope.launch {
             var currentAction = PendingSyncAction.SYNC_SCHEDULE
             try {
-                if (userCopy != null && passCopy != null) {
+                val credentialsUpdated = userCopy != null && passCopy != null
+                if (credentialsUpdated) {
                     _uiState.update { it.copy(syncState = SyncState.Loading("正在加密保存账号凭据…")) }
                     repository.saveCasCredentials(userCopy, passCopy)
                     _uiState.update { it.copy(hasCasCredentials = repository.hasCasCredentials()) }
                 }
-                if (repository.dao.getProfile() == null) {
+                if (credentialsUpdated || repository.dao.getProfile() == null) {
                     currentAction = PendingSyncAction.BIND_PROFILE
                     _uiState.update { it.copy(syncState = SyncState.Loading("正在绑定智慧理工大身份…")) }
                     repository.bindProfileFromVault()
@@ -255,7 +260,9 @@ class ScheduleViewModel(
         val current = _uiState.value.syncState as? SyncState.SmsChallenge ?: return
         val trimmed = code.trim()
         if (trimmed.isEmpty()) {
-            _uiState.update { it.copy(syncState = SyncState.Error("请输入短信验证码")) }
+            _uiState.update {
+                it.copy(syncState = current.copy(errorMessage = "请输入短信验证码"))
+            }
             return
         }
         viewModelScope.launch {
@@ -504,14 +511,21 @@ class ScheduleViewModel(
 
         viewModelScope.launch {
             try {
+                val trimmedCode = captchaCode.trim()
+                if (trimmedCode.isEmpty()) {
+                    _uiState.update { state ->
+                        val activePrompt = state.syncState as? SyncState.LabCaptchaPrompt
+                        if (activePrompt != null) {
+                            state.copy(syncState = activePrompt.copy(errorMessage = "请输入实验系统验证码"))
+                        } else {
+                            state.copy(syncState = SyncState.Error("请输入实验系统验证码"))
+                        }
+                    }
+                    return@launch
+                }
                 if (userCopy != null && passCopy != null) {
                     repository.saveLabCredentials(userCopy, passCopy)
                     _uiState.update { it.copy(hasLabCredentials = repository.hasLabCredentials()) }
-                }
-                val trimmedCode = captchaCode.trim()
-                if (trimmedCode.isEmpty()) {
-                    _uiState.update { it.copy(syncState = SyncState.Error("请输入实验系统验证码")) }
-                    return@launch
                 }
                 _uiState.update { it.copy(syncState = SyncState.Loading("正在同步实验课表…")) }
                 val merged = repository.syncLabCourses(captchaKey, trimmedCode)

@@ -70,6 +70,7 @@ fun SyncBottomSheet(
 ) {
     var casUser by remember { mutableStateOf("") }
     var casPass by remember { mutableStateOf("") }
+    var casInputError by remember { mutableStateOf<String?>(null) }
     var showCasInputs by remember(uiState.hasCasCredentials) { mutableStateOf(!uiState.hasCasCredentials) }
 
     ModalBottomSheet(onDismissRequest = {
@@ -103,6 +104,7 @@ fun SyncBottomSheet(
                 is SyncState.SmsChallenge -> {
                     SmsChallengeSection(
                         phoneTail = sync.phoneTail,
+                        errorMessage = sync.errorMessage,
                         onSubmit = onSubmitSmsCode,
                         onCancel = onCancelSmsChallenge,
                     )
@@ -123,6 +125,7 @@ fun SyncBottomSheet(
                         captchaKey = sync.captcha.key,
                         imageDataUri = sync.captcha.imageDataUri,
                         hasSavedLabCreds = uiState.hasLabCredentials,
+                        errorMessage = sync.errorMessage,
                         onSubmit = onSubmitLabSync,
                         onRefresh = onStartLabSync,
                         onCancel = onClearSyncState,
@@ -155,19 +158,32 @@ fun SyncBottomSheet(
                     if (showCasInputs) {
                         OutlinedTextField(
                             value = casUser,
-                            onValueChange = { casUser = it },
+                            onValueChange = {
+                                casUser = it
+                                casInputError = null
+                            },
                             label = { Text("学号 / 统一认证账号") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
                         OutlinedTextField(
                             value = casPass,
-                            onValueChange = { casPass = it },
+                            onValueChange = {
+                                casPass = it
+                                casInputError = null
+                            },
                             label = { Text("智慧理工大密码") },
                             singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                autoCorrectEnabled = false,
+                            ),
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        casInputError?.let { msg ->
+                            Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
                     } else {
                         TextButton(onClick = { showCasInputs = true }) {
                             Text("更新智慧理工大账号或密码")
@@ -177,19 +193,38 @@ fun SyncBottomSheet(
                     Button(
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
-                            if (showCasInputs && (casUser.isNotBlank() || casPass.isNotBlank())) {
-                                val userChars = casUser.trim().toCharArray()
-                                val passChars = casPass.toCharArray()
-                                casPass = ""
-                                val userBytes = encodeAndZeroChars(userChars)
-                                val passBytes = encodeAndZeroChars(passChars)
-                                try {
-                                    onSyncAcademic(userBytes, passBytes)
-                                } finally {
-                                    Arrays.fill(userBytes, 0.toByte())
-                                    Arrays.fill(passBytes, 0.toByte())
+                            if (showCasInputs) {
+                                val trimmedUser = casUser.trim()
+                                val hasUser = trimmedUser.isNotEmpty()
+                                val hasPass = casPass.isNotEmpty()
+                                when {
+                                    hasUser && hasPass -> {
+                                        casInputError = null
+                                        val userChars = trimmedUser.toCharArray()
+                                        val passChars = casPass.toCharArray()
+                                        casPass = ""
+                                        val userBytes = encodeAndZeroChars(userChars)
+                                        val passBytes = encodeAndZeroChars(passChars)
+                                        try {
+                                            onSyncAcademic(userBytes, passBytes)
+                                        } finally {
+                                            Arrays.fill(userBytes, 0.toByte())
+                                            Arrays.fill(passBytes, 0.toByte())
+                                        }
+                                    }
+                                    hasUser || hasPass -> {
+                                        casInputError = "请同时填写学号/账号和密码"
+                                    }
+                                    uiState.hasCasCredentials -> {
+                                        casInputError = null
+                                        onSyncAcademic(null, null)
+                                    }
+                                    else -> {
+                                        casInputError = "请填写学号/账号和密码"
+                                    }
                                 }
                             } else {
+                                casInputError = null
                                 onSyncAcademic(null, null)
                             }
                         },
@@ -222,6 +257,7 @@ fun SyncBottomSheet(
 @Composable
 private fun SmsChallengeSection(
     phoneTail: String,
+    errorMessage: String?,
     onSubmit: (String) -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -237,6 +273,9 @@ private fun SmsChallengeSection(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        errorMessage?.let { msg ->
+            Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
         OutlinedTextField(
             value = smsCode,
             onValueChange = { smsCode = it },
@@ -400,6 +439,7 @@ private fun LabCaptchaSection(
     captchaKey: String,
     imageDataUri: String,
     hasSavedLabCreds: Boolean,
+    errorMessage: String?,
     onSubmit: (
         usernameBytes: ByteArray?,
         passwordBytes: ByteArray?,
@@ -411,6 +451,7 @@ private fun LabCaptchaSection(
 ) {
     var labUser by remember { mutableStateOf("") }
     var labPass by remember { mutableStateOf("") }
+    var labInputError by remember { mutableStateOf<String?>(null) }
     var showCreds by remember(hasSavedLabCreds) { mutableStateOf(!hasSavedLabCreds) }
     var captchaCode by remember { mutableStateOf("") }
 
@@ -421,23 +462,38 @@ private fun LabCaptchaSection(
         if (showCreds) {
             OutlinedTextField(
                 value = labUser,
-                onValueChange = { labUser = it },
+                onValueChange = {
+                    labUser = it
+                    labInputError = null
+                },
                 label = { Text("实验系统账号") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
                 value = labPass,
-                onValueChange = { labPass = it },
+                onValueChange = {
+                    labPass = it
+                    labInputError = null
+                },
                 label = { Text("实验系统密码") },
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    autoCorrectEnabled = false,
+                ),
                 modifier = Modifier.fillMaxWidth(),
             )
         } else {
             TextButton(onClick = { showCreds = true }) {
                 Text("更新实验系统账号或密码")
             }
+        }
+
+        val combinedError = labInputError ?: errorMessage
+        combinedError?.let { msg ->
+            Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
 
         Row(
@@ -447,7 +503,10 @@ private fun LabCaptchaSection(
         ) {
             OutlinedTextField(
                 value = captchaCode,
-                onValueChange = { captchaCode = it },
+                onValueChange = {
+                    captchaCode = it
+                    labInputError = null
+                },
                 label = { Text("验证码") },
                 singleLine = true,
                 modifier = Modifier.weight(1f),
@@ -479,19 +538,42 @@ private fun LabCaptchaSection(
             Button(
                 modifier = Modifier.weight(1f),
                 onClick = {
-                    if (showCreds && (labUser.isNotBlank() || labPass.isNotBlank())) {
-                        val userChars = labUser.trim().toCharArray()
-                        val passChars = labPass.toCharArray()
-                        labPass = ""
-                        val userBytes = encodeAndZeroChars(userChars)
-                        val passBytes = encodeAndZeroChars(passChars)
-                        try {
-                            onSubmit(userBytes, passBytes, captchaKey, captchaCode)
-                        } finally {
-                            Arrays.fill(userBytes, 0.toByte())
-                            Arrays.fill(passBytes, 0.toByte())
+                    if (captchaCode.isBlank()) {
+                        labInputError = "请输入实验系统验证码"
+                        return@Button
+                    }
+                    if (showCreds) {
+                        val trimmedUser = labUser.trim()
+                        val hasUser = trimmedUser.isNotEmpty()
+                        val hasPass = labPass.isNotEmpty()
+                        when {
+                            hasUser && hasPass -> {
+                                labInputError = null
+                                val userChars = trimmedUser.toCharArray()
+                                val passChars = labPass.toCharArray()
+                                labPass = ""
+                                val userBytes = encodeAndZeroChars(userChars)
+                                val passBytes = encodeAndZeroChars(passChars)
+                                try {
+                                    onSubmit(userBytes, passBytes, captchaKey, captchaCode)
+                                } finally {
+                                    Arrays.fill(userBytes, 0.toByte())
+                                    Arrays.fill(passBytes, 0.toByte())
+                                }
+                            }
+                            hasUser || hasPass -> {
+                                labInputError = "请同时填写实验系统账号和密码"
+                            }
+                            hasSavedLabCreds -> {
+                                labInputError = null
+                                onSubmit(null, null, captchaKey, captchaCode)
+                            }
+                            else -> {
+                                labInputError = "请填写实验系统账号和密码"
+                            }
                         }
                     } else {
+                        labInputError = null
                         onSubmit(null, null, captchaKey, captchaCode)
                     }
                 },

@@ -31,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -42,6 +43,7 @@ import dev.iwut.fortress.notification.CampusTime
 import dev.iwut.fortress.qr.QrScannerScreen
 import dev.iwut.fortress.ui.ScheduleGrid
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -64,6 +66,8 @@ fun ScheduleScreen(
     var editingCourse by remember { mutableStateOf<Pair<String?, List<CourseEntity>>?>(null) }
     var sharingCourse by remember { mutableStateOf<Triple<String, String, List<CourseEntity>>?>(null) }
 
+    val latestSelectedWeek by rememberUpdatedState(uiState.selectedWeek)
+
     LaunchedEffect(uiState.selectedWeek) {
         val targetPage = (uiState.selectedWeek - 1).coerceIn(0, CampusTime.MAX_WEEK - 1)
         if (pagerState.currentPage != targetPage) {
@@ -74,8 +78,11 @@ fun ScheduleScreen(
     LaunchedEffect(pagerState) {
         snapshotFlow { pagerState.settledPage }
             .distinctUntilChanged()
+            .drop(1)
             .collect { page ->
-                viewModel.selectWeek(page + 1)
+                if (page + 1 != latestSelectedWeek) {
+                    viewModel.selectWeek(page + 1)
+                }
             }
     }
 

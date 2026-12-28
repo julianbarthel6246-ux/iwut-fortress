@@ -180,47 +180,59 @@ private fun FortressRoot(
                 scheduleViewModel.ingestShareText(raw)
             }
 
-            Scaffold(
-                bottomBar = {
-                    NavigationBar {
-                        FortressTab.entries.forEachIndexed { index, tab ->
-                            NavigationBarItem(
-                                selected = selectedTab == index,
-                                onClick = { selectedTab = index },
-                                icon = { Icon(tab.icon, contentDescription = tab.label) },
-                                label = { Text(tab.label) },
-                            )
+            if (lockState != LockState.Unlocked) {
+                BiometricLockOverlay(
+                    activity = activity,
+                    vault = app.vault,
+                    sessionLock = app.sessionLock,
+                    lockState = lockState,
+                    onTier2Reset = {
+                        initError = null
+                    },
+                )
+            } else {
+                Scaffold(
+                    bottomBar = {
+                        NavigationBar {
+                            FortressTab.entries.forEachIndexed { index, tab ->
+                                NavigationBarItem(
+                                    selected = selectedTab == index,
+                                    onClick = { selectedTab = index },
+                                    icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                    label = { Text(tab.label) },
+                                )
+                            }
                         }
+                    },
+                ) { innerPadding ->
+                    when (FortressTab.entries[selectedTab]) {
+                        FortressTab.SCHEDULE -> ScheduleScreen(
+                            uiState = uiState,
+                            viewModel = scheduleViewModel,
+                            modifier = Modifier.padding(innerPadding),
+                        )
+                        FortressTab.CAMPUS -> TabPlaceholderScreen(
+                            title = "校园",
+                            description = "成绩查询、绩点统计、考试安排与校历同步入口已就绪，将在 Task 9 完整接入。",
+                            modifier = Modifier.padding(innerPadding),
+                        )
+                        FortressTab.TOOLS -> TabPlaceholderScreen(
+                            title = "工具",
+                            description = "主题配色、课表壁纸、系统日历导出、上课勿扰与校园网快捷登录将在 Task 9 完整接入。",
+                            modifier = Modifier.padding(innerPadding),
+                        )
+                        FortressTab.SECURITY -> SecurityStubScreen(
+                            strongBoxActive = app.vault.isStrongBoxActive(),
+                            flagSecureEnabled = uiState.settings.flagSecureEnabled,
+                            initError = initError,
+                            modifier = Modifier.padding(innerPadding),
+                        )
                     }
-                },
-            ) { innerPadding ->
-                when (FortressTab.entries[selectedTab]) {
-                    FortressTab.SCHEDULE -> ScheduleScreen(
-                        uiState = uiState,
-                        viewModel = scheduleViewModel,
-                        modifier = Modifier.padding(innerPadding),
-                    )
-                    FortressTab.CAMPUS -> TabPlaceholderScreen(
-                        title = "校园",
-                        description = "成绩查询、绩点统计、考试安排与校历同步入口已就绪，将在 Task 9 完整接入。",
-                        modifier = Modifier.padding(innerPadding),
-                    )
-                    FortressTab.TOOLS -> TabPlaceholderScreen(
-                        title = "工具",
-                        description = "主题配色、课表壁纸、系统日历导出、上课勿扰与校园网快捷登录将在 Task 9 完整接入。",
-                        modifier = Modifier.padding(innerPadding),
-                    )
-                    FortressTab.SECURITY -> SecurityStubScreen(
-                        strongBoxActive = app.vault.isStrongBoxActive(),
-                        flagSecureEnabled = uiState.settings.flagSecureEnabled,
-                        initError = initError,
-                        modifier = Modifier.padding(innerPadding),
-                    )
                 }
             }
         }
 
-        if (lockState != LockState.Unlocked) {
+        if (loadedRepo == null && lockState != LockState.Unlocked) {
             BiometricLockOverlay(
                 activity = activity,
                 vault = app.vault,
