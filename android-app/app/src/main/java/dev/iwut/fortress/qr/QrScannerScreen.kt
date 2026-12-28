@@ -96,11 +96,14 @@ fun QrScannerScreen(
     }
 
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+    val disposed = remember { AtomicBoolean(false) }
     var boundProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
 
     DisposableEffect(Unit) {
         onDispose {
+            disposed.set(true)
             runCatching { boundProvider?.unbindAll() }
+            boundProvider = null
             analysisExecutor.shutdown()
         }
     }
@@ -114,8 +117,13 @@ fun QrScannerScreen(
                     val cameraProviderFuture = ProcessCameraProvider.getInstance(viewContext)
                     cameraProviderFuture.addListener(
                         {
+                            if (disposed.get()) return@addListener
                             runCatching {
                                 val provider = cameraProviderFuture.get()
+                                if (disposed.get()) {
+                                    runCatching { provider.unbindAll() }
+                                    return@addListener
+                                }
                                 boundProvider = provider
                                 val preview = Preview.Builder().build().also {
                                     it.surfaceProvider = previewView.surfaceProvider
@@ -126,7 +134,7 @@ fun QrScannerScreen(
                                     .also { useCase ->
                                         useCase.setAnalyzer(analysisExecutor) { image ->
                                             try {
-                                                if (!emitted.get()) {
+                                                if (!disposed.get() && !emitted.get()) {
                                                     val yBytes = QrCodec.extractYPlaneBytes(image)
                                                     val decoded = QrCodec.decodeQrFromYuv(
                                                         data = yBytes,
@@ -134,9 +142,11 @@ fun QrScannerScreen(
                                                         height = image.height,
                                                         rotationDegrees = image.imageInfo.rotationDegrees,
                                                     )
-                                                    if (decoded != null && emitted.compareAndSet(false, true)) {
+                                                    if (decoded != null && !disposed.get() && emitted.compareAndSet(false, true)) {
                                                         previewView.post {
-                                                            currentOnQrScanned(decoded)
+                                                            if (!disposed.get()) {
+                                                                currentOnQrScanned(decoded)
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -145,6 +155,10 @@ fun QrScannerScreen(
                                             }
                                         }
                                     }
+                                if (disposed.get()) {
+                                    runCatching { provider.unbindAll() }
+                                    return@addListener
+                                }
                                 provider.unbindAll()
                                 provider.bindToLifecycle(
                                     lifecycleOwner,
@@ -153,7 +167,9 @@ fun QrScannerScreen(
                                     analysis,
                                 )
                             }.onFailure {
-                                statusMessage = "无法打开相机预览，请改用相册或剪贴板导入"
+                                if (!disposed.get()) {
+                                    statusMessage = "无法打开相机预览，请改用相册或剪贴板导入"
+                                }
                             }
                         },
                         ContextCompat.getMainExecutor(viewContext),

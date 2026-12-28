@@ -1,6 +1,7 @@
 package dev.iwut.fortress.system
 
 import android.graphics.Bitmap
+import dev.iwut.fortress.FortressApp
 import dev.iwut.fortress.data.CourseEntity
 import dev.iwut.fortress.data.CourseSource
 import dev.iwut.fortress.data.ExamEntity
@@ -256,5 +257,47 @@ class SystemIntegrationsTest {
         val decodedPalette = QrCodec.decodeQrFromBitmap(paletteBitmap)
         assertNotNull("Expected QR bitmap decode to succeed for palette URL", decodedPalette)
         assertEquals(paletteUrl, decodedPalette)
+    }
+
+    @Test
+    fun test_fortress_app_skips_session_lock_and_work_manager_in_isolated_and_secondary_processes() {
+        var sessionLockAttached = false
+        var workerScheduled = false
+
+        // Isolated process (`android:isolatedProcess="true"`) must never touch vault/sessionLock/WorkManager
+        val isolatedRan = FortressApp.initializeForProcess(
+            isIsolated = true,
+            processName = "dev.iwut.fortress",
+            packageName = "dev.iwut.fortress",
+            attachSessionLock = { sessionLockAttached = true },
+            scheduleRefreshWorker = { workerScheduled = true },
+        )
+        assertFalse(isolatedRan)
+        assertFalse("SessionLock must not attach in isolated process", sessionLockAttached)
+        assertFalse("WorkManager must not schedule in isolated process", workerScheduled)
+
+        // Secondary process (e.g., `:isolated_parser`) must also skip main-process init
+        val secondaryRan = FortressApp.initializeForProcess(
+            isIsolated = false,
+            processName = "dev.iwut.fortress:parser",
+            packageName = "dev.iwut.fortress",
+            attachSessionLock = { sessionLockAttached = true },
+            scheduleRefreshWorker = { workerScheduled = true },
+        )
+        assertFalse(secondaryRan)
+        assertFalse(sessionLockAttached)
+        assertFalse(workerScheduled)
+
+        // Main non-isolated process runs both hooks
+        val mainRan = FortressApp.initializeForProcess(
+            isIsolated = false,
+            processName = "dev.iwut.fortress",
+            packageName = "dev.iwut.fortress",
+            attachSessionLock = { sessionLockAttached = true },
+            scheduleRefreshWorker = { workerScheduled = true },
+        )
+        assertTrue(mainRan)
+        assertTrue(sessionLockAttached)
+        assertTrue(workerScheduled)
     }
 }

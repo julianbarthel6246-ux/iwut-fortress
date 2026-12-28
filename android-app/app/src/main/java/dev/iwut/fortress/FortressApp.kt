@@ -3,6 +3,7 @@ package dev.iwut.fortress
 import android.app.Application
 import android.os.Process
 import androidx.work.Configuration
+import dev.iwut.fortress.calendar.CalendarSyncManager
 import dev.iwut.fortress.data.CampusRepository
 import dev.iwut.fortress.data.EncryptedDatabase
 import dev.iwut.fortress.data.UniffiCampusProtocolBridge
@@ -59,6 +60,11 @@ class FortressApp : Application(), Configuration.Provider {
                 runCatching { ReminderScheduler.cancelAll(this@FortressApp) }
                 runCatching { CourseDndScheduler.clearAll(this@FortressApp) }
                 runCatching { WidgetAlarmReceiver.cancelAlarm(this@FortressApp) }
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        CalendarSyncManager.clearSynced(this@FortressApp)
+                    }
+                }
             },
             defaultResetWidgetsAfterWipe = {
                 WidgetAlarmReceiver.resetAll(this@FortressApp)
@@ -68,10 +74,13 @@ class FortressApp : Application(), Configuration.Provider {
 
     override fun onCreate() {
         super.onCreate()
-        sessionLock.attachToProcessLifecycle()
-        if (!Process.isIsolated() && getProcessName() == packageName) {
-            ReminderRefreshWorker.schedulePeriodic(this)
-        }
+        initializeForProcess(
+            isIsolated = Process.isIsolated(),
+            processName = getProcessName(),
+            packageName = packageName,
+            attachSessionLock = { sessionLock.attachToProcessLifecycle() },
+            scheduleRefreshWorker = { ReminderRefreshWorker.schedulePeriodic(this) },
+        )
     }
 
     /** Must be invoked off the main thread (loads SQLCipher + initializes KeyStore key). */
@@ -104,5 +113,25 @@ class FortressApp : Application(), Configuration.Provider {
 
     fun resetCachedRepository() {
         activeRepository = null
+    }
+
+    companion object {
+        /**
+         * Guards process-wide initialization so isolated/secondary processes (notably
+         * `IsolatedShareParserService` with `android:isolatedProcess="true"`) never touch
+         * `StrongBoxVault`, `SharedPreferences`, `SessionLockManager`, or `WorkManager`.
+         */
+        internal fun initializeForProcess(
+            isIsolated: Boolean,
+            processName: String?,
+            packageName: String,
+            attachSessionLock: () -> Unit,
+            scheduleRefreshWorker: () -> Unit,
+        ): Boolean {
+            if (isIsolated || processName != packageName) return false
+            attachSessionLock()
+            scheduleRefreshWorker()
+            return true
+        }
     }
 }
