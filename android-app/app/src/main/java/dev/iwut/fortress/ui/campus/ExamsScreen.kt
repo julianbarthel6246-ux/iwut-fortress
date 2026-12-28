@@ -1,6 +1,7 @@
 package dev.iwut.fortress.ui.campus
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -280,7 +281,9 @@ private fun ExamCard(
     val countdownText = formatExamCountdown(exam, status, nowMs)
 
     Card(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize(spring(dampingRatio = 0.82f, stiffness = 420f)),
         shape = SquircleShape(18.dp),
         border = BorderStroke(
             0.5.dp,

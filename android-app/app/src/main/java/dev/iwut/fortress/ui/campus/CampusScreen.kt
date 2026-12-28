@@ -1,5 +1,10 @@
 package dev.iwut.fortress.ui.campus
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -57,6 +62,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -68,6 +74,7 @@ import androidx.compose.ui.unit.sp
 import dev.iwut.fortress.ui.components.FLOATING_NAV_BAR_CLEARANCE
 import dev.iwut.fortress.ui.components.SquircleShape
 import dev.iwut.fortress.ui.components.bounceClickable
+import dev.iwut.fortress.ui.components.staggeredEntrance
 import dev.iwut.fortress.wlan.WlanRunState
 
 private data class FunctionGridItem(
@@ -271,6 +278,7 @@ fun CampusScreen(
                     UnboundPromptCard(
                         isDark = isDark,
                         onClick = onOpenBindAccount,
+                        modifier = Modifier.staggeredEntrance(0, key = "campus-unbound"),
                     )
                 }
             }
@@ -329,6 +337,7 @@ fun CampusScreen(
                     title = "学业服务",
                     items = academicItems,
                     isDark = isDark,
+                    modifier = Modifier.staggeredEntrance(1, key = "campus-academic"),
                 )
             }
 
@@ -337,6 +346,7 @@ fun CampusScreen(
                     title = "校园门户",
                     items = portalItems,
                     isDark = isDark,
+                    modifier = Modifier.staggeredEntrance(2, key = "campus-portals"),
                 )
             }
 
@@ -345,6 +355,7 @@ fun CampusScreen(
                     title = "实用工具",
                     items = utilityItems,
                     isDark = isDark,
+                    modifier = Modifier.staggeredEntrance(3, key = "campus-utilities"),
                 )
             }
         }
@@ -355,10 +366,11 @@ fun CampusScreen(
 private fun UnboundPromptCard(
     isDark: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val accent = MaterialTheme.colorScheme.primary
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .bounceClickable(scaleDown = 0.97f, onClick = onClick),
         shape = SquircleShape(18.dp),
@@ -436,8 +448,12 @@ private fun FunctionSectionCard(
     title: String,
     items: List<FunctionGridItem>,
     isDark: Boolean,
+    modifier: Modifier = Modifier,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         Text(
             text = title,
             fontSize = 13.sp,
@@ -520,9 +536,23 @@ private fun FunctionGridTile(
                 }
             }
             if (item.showBadgeDot) {
+                val pulse = rememberInfiniteTransition(label = "campusBadgePulse")
+                val dotScale by pulse.animateFloat(
+                    initialValue = 1f,
+                    targetValue = 1.24f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 900),
+                        repeatMode = RepeatMode.Reverse,
+                    ),
+                    label = "campusDotScale",
+                )
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
+                        .graphicsLayer {
+                            scaleX = dotScale
+                            scaleY = dotScale
+                        }
                         .size(11.dp)
                         .clip(CircleShape)
                         .background(Color(0xFFEF4444))

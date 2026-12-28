@@ -1,8 +1,12 @@
 package dev.iwut.fortress.ui.home
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -79,6 +83,7 @@ import dev.iwut.fortress.notification.CampusTime
 import dev.iwut.fortress.notification.ExamStatus
 import dev.iwut.fortress.ui.campus.CampusUiState
 import dev.iwut.fortress.ui.components.FLOATING_NAV_BAR_CLEARANCE
+import dev.iwut.fortress.ui.components.RollingCounterText
 import dev.iwut.fortress.ui.components.SquircleShape
 import dev.iwut.fortress.ui.components.bounceClickable
 import dev.iwut.fortress.ui.components.staggeredEntrance
@@ -89,6 +94,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
+import kotlin.math.abs
 import kotlin.math.ceil
 
 private data class DailyCourseItem(
@@ -310,14 +316,25 @@ fun HomeScreen(
                                 .padding(vertical = 7.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(
-                                text = title,
-                                fontSize = 15.5.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                color = textColor,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
+                            val labelPrefix = if (index == 0) "今日 " else "明日 "
+                            val countVal = if (index == 0) todayCourses.size else tomorrowCourses.size
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = labelPrefix,
+                                    fontSize = 15.5.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = textColor,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                                RollingCounterText(
+                                    text = countVal.toString(),
+                                    increasing = true,
+                                    fontSize = 15.5.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = textColor,
+                                )
+                            }
                         }
                     }
                 }
@@ -360,7 +377,7 @@ fun HomeScreen(
             }
         }
 
-        // Swipeable Today / Tomorrow course list
+        // Swipeable Today / Tomorrow course list with subtle 120Hz page-depth parallax
         HorizontalPager(
             state = pagerState,
             modifier = Modifier
@@ -375,7 +392,17 @@ fun HomeScreen(
             val seenCourseKeys = remember(page) { mutableSetOf<String>() }
 
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val pageOffset = abs(
+                            (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction,
+                        ).coerceIn(0f, 1f)
+                        val s = 1f - 0.03f * pageOffset
+                        scaleX = s
+                        scaleY = s
+                        alpha = 1f - 0.25f * pageOffset
+                    },
                 contentPadding = PaddingValues(
                     start = 20.dp,
                     end = 20.dp,
@@ -473,13 +500,12 @@ private fun NotificationBellAction(
                     tint = pillFg,
                     modifier = Modifier.size(18.dp),
                 )
-                Text(
+                RollingCounterText(
                     text = countLabel,
+                    increasing = true,
                     color = pillFg,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    softWrap = false,
                 )
             }
         }
@@ -718,19 +744,52 @@ private fun HomeCourseCard(
                         } else {
                             MaterialTheme.colorScheme.primary
                         }
-                        Surface(
-                            shape = CircleShape,
-                            color = badgeColor.copy(alpha = if (isDark) 0.22f else 0.12f),
-                        ) {
-                            Text(
-                                text = liveBadge.text,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = badgeColor,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                        if (liveBadge.isOngoing) {
+                            val pulseTransition = rememberInfiniteTransition(label = "liveBadgePulse")
+                            val pulseAlpha by pulseTransition.animateFloat(
+                                initialValue = 0.55f,
+                                targetValue = 1.0f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(durationMillis = 1200),
+                                    repeatMode = RepeatMode.Reverse,
+                                ),
+                                label = "liveBadgeAlpha",
                             )
+                            Box(
+                                modifier = Modifier.clip(CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .graphicsLayer { alpha = pulseAlpha }
+                                        .background(badgeColor.copy(alpha = if (isDark) 0.32f else 0.20f)),
+                                )
+                                Text(
+                                    text = liveBadge.text,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = badgeColor,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                )
+                            }
+                        } else {
+                            Surface(
+                                shape = CircleShape,
+                                color = badgeColor.copy(alpha = if (isDark) 0.22f else 0.12f),
+                            ) {
+                                Text(
+                                    text = liveBadge.text,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = badgeColor,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                )
+                            }
                         }
                     }
                 }

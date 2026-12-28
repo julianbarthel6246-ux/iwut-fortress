@@ -10,6 +10,7 @@ import dev.iwut.fortress.data.BuiltinPalettes
 import dev.iwut.fortress.data.CourseEntity
 import dev.iwut.fortress.data.CourseSource
 import dev.iwut.fortress.ui.components.SquircleShape
+import dev.iwut.fortress.ui.components.computeLiquidPillDeformation
 import dev.iwut.fortress.ui.tools.CURATED_PALETTE_SWATCHES
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -107,11 +108,20 @@ class UiPolishRegressionTest {
     }
 
     @Test
-    fun formatCompactRoom_stripsLeadingAtAndWhitespace() {
-        assertEquals("鉴二-301", formatCompactRoom("@鉴二-301"))
-        assertEquals("博学北 204", formatCompactRoom("  博学北 204  "))
-        assertEquals("东院 102", formatCompactRoom(" @东院 102 "))
-        assertEquals("", formatCompactRoom("   "))
+    fun computeLiquidPillDeformation_stretchesHorizontallyAndSquashesVerticallyWithinBounds() {
+        val rest = computeLiquidPillDeformation(0f)
+        assertEquals(1.0f, rest.scaleX, 0.0001f)
+        assertEquals(1.0f, rest.scaleY, 0.0001f)
+
+        val rightSwipe = computeLiquidPillDeformation(0.8f)
+        val leftSwipe = computeLiquidPillDeformation(-0.8f)
+        assertEquals(rightSwipe, leftSwipe)
+        assertTrue("Expected horizontal stretch > 1", rightSwipe.scaleX > 1.0f)
+        assertTrue("Expected vertical squash < 1", rightSwipe.scaleY < 1.0f)
+
+        val extreme = computeLiquidPillDeformation(12.0f)
+        assertEquals(1.24f, extreme.scaleX, 0.0001f)
+        assertEquals(0.86f, extreme.scaleY, 0.0001f)
     }
 
     @Test

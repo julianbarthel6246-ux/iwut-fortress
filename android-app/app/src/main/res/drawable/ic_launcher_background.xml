@@ -5,31 +5,31 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Luminous porcelain-white backdrop matching light-sculpted reference icons -->
+    <!-- Full-bleed luminous ice-white diagonal backdrop -->
     <path android:pathData="M0,0h108v108h-108z">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:type="linear"
-                android:startX="10"
-                android:startY="6"
-                android:endX="98"
-                android:endY="102">
+                android:startX="0"
+                android:startY="0"
+                android:endX="108"
+                android:endY="108">
                 <item android:color="#FFFFFFFF" android:offset="0.0" />
-                <item android:color="#FFF6F9FE" android:offset="0.55" />
-                <item android:color="#FFEAF1FB" android:offset="1.0" />
+                <item android:color="#FFF2F7FF" android:offset="0.55" />
+                <item android:color="#FFDCEAFF" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
-    <!-- Soft radial pearl highlight -->
+    <!-- Soft ambient azure radial glow behind the frosted glass card -->
     <path android:pathData="M0,0h108v108h-108z">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:type="radial"
-                android:centerX="28"
-                android:centerY="20"
-                android:gradientRadius="72">
-                <item android:color="#40FFFFFF" android:offset="0.0" />
-                <item android:color="#00FFFFFF" android:offset="1.0" />
+                android:centerX="54"
+                android:centerY="60"
+                android:gradientRadius="36">
+                <item android:color="#203B8BFF" android:offset="0.0" />
+                <item android:color="#003B8BFF" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>

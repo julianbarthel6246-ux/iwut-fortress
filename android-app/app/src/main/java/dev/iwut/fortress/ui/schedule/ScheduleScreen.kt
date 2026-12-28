@@ -83,10 +83,12 @@ import dev.iwut.fortress.ui.components.FloatingTopToast
 import dev.iwut.fortress.ui.components.SquircleShape
 import dev.iwut.fortress.ui.components.bounceClickable
 import dev.iwut.fortress.ui.components.decodeSampledBitmap
+import dev.iwut.fortress.ui.components.staggeredEntrance
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 
 @Composable
 fun ScheduleScreen(
@@ -380,15 +382,29 @@ fun ScheduleScreen(
                     .weight(1f)
                     .fillMaxWidth(),
             ) { page ->
-                ScheduleGrid(
-                    courses = uiState.courses,
-                    currentWeek = page + 1,
-                    termStartDate = termStart,
-                    selectedPalette = uiState.selectedPalette,
-                    settings = uiState.settings,
-                    wallpaperBitmap = wallpaperBitmap,
-                    onClusterClick = { cluster -> activeCluster = cluster },
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val pageOffset = abs(
+                                (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction,
+                            ).coerceIn(0f, 1f)
+                            val s = 1f - 0.025f * pageOffset
+                            scaleX = s
+                            scaleY = s
+                            alpha = 1f - 0.18f * pageOffset
+                        },
+                ) {
+                    ScheduleGrid(
+                        courses = uiState.courses,
+                        currentWeek = page + 1,
+                        termStartDate = termStart,
+                        selectedPalette = uiState.selectedPalette,
+                        settings = uiState.settings,
+                        wallpaperBitmap = wallpaperBitmap,
+                        onClusterClick = { cluster -> activeCluster = cluster },
+                    )
+                }
             }
         }
 
@@ -634,6 +650,7 @@ private fun ScheduleTopLeftPopover(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .staggeredEntrance(index = index, key = "popover-${item.label}")
                         .bounceClickable(scaleDown = 0.96f, onClick = item.onClick)
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,

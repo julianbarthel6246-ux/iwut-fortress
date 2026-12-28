@@ -14,6 +14,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -54,7 +55,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,6 +67,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -69,6 +75,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * Apple-style modal bottom sheet that always opens fully (`skipPartiallyExpanded = true`),
@@ -93,10 +100,11 @@ fun FortressBottomSheet(
     val revealOffsetPx = with(density) { 16.dp.toPx() }
 
     LaunchedEffect(Unit) {
+        withFrameNanos { }
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         contentReveal.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = 320, easing = CupertinoEasing),
+            animationSpec = spring(dampingRatio = 0.82f, stiffness = 460f),
         )
     }
 
@@ -389,6 +397,11 @@ fun FloatingTopToast(
     ) {
         if (message != null) {
             val accent = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary
+            val density = LocalDensity.current
+            val dismissThresholdPx = with(density) { 24.dp.toPx() }
+            val dragOffsetY = remember(message) { Animatable(0f) }
+            val latestOnDismiss by rememberUpdatedState(onDismiss)
+            val scope = rememberCoroutineScope()
             Surface(
                 shape = SquircleShape(16.dp),
                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
@@ -398,6 +411,41 @@ fun FloatingTopToast(
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .pointerInput(message) {
+                        detectVerticalDragGestures(
+                            onDragEnd = {
+                                if (dragOffsetY.value < -dismissThresholdPx) {
+                                    latestOnDismiss()
+                                } else {
+                                    scope.launch {
+                                        dragOffsetY.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = spring(dampingRatio = 0.72f, stiffness = 460f),
+                                        )
+                                    }
+                                }
+                            },
+                            onDragCancel = {
+                                scope.launch {
+                                    dragOffsetY.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 460f),
+                                    )
+                                }
+                            },
+                            onVerticalDrag = { change, dragAmount ->
+                                if (dragAmount < 0f || dragOffsetY.value < 0f) {
+                                    change.consume()
+                                    val next = (dragOffsetY.value + dragAmount).coerceAtMost(0f)
+                                    scope.launch { dragOffsetY.snapTo(next) }
+                                }
+                            },
+                        )
+                    }
+                    .graphicsLayer {
+                        translationY = dragOffsetY.value
+                        alpha = (1f + dragOffsetY.value / (dismissThresholdPx * 3.5f)).coerceIn(0.35f, 1f)
+                    }
                     .shadow(
                         elevation = 10.dp,
                         shape = RoundedCornerShape(16.dp),

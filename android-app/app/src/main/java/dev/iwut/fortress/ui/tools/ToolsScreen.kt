@@ -11,9 +11,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -975,23 +982,37 @@ private fun PaletteSwatchCard(
             .mapNotNull { parsePaletteColor(it, opacityOverride = 1f) }
     }
     val selected = palette.isSelected
-    val borderColor = if (selected) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
-    }
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+        },
+        animationSpec = spring(stiffness = 460f),
+        label = "paletteBorderColor",
+    )
+    val cardBg by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+        } else {
+            MaterialTheme.colorScheme.background
+        },
+        animationSpec = spring(stiffness = 460f),
+        label = "paletteCardBg",
+    )
+    val borderWidth by animateDpAsState(
+        targetValue = if (selected) 2.dp else 0.7.dp,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f),
+        label = "paletteBorderW",
+    )
 
     Surface(
         modifier = Modifier
             .bounceClickable(scaleDown = 0.94f, onClick = onSelect),
         shape = SquircleShape(14.dp),
-        color = if (selected) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-        } else {
-            MaterialTheme.colorScheme.background
-        },
+        color = cardBg,
         border = BorderStroke(
-            width = if (selected) 2.dp else 0.7.dp,
+            width = borderWidth,
             color = borderColor,
         ),
     ) {
@@ -1012,7 +1033,14 @@ private fun PaletteSwatchCard(
                     maxLines = 1,
                     softWrap = false,
                 )
-                if (selected) {
+                AnimatedVisibility(
+                    visible = selected,
+                    enter = scaleIn(
+                        initialScale = 0.4f,
+                        animationSpec = spring(dampingRatio = 0.55f, stiffness = 500f),
+                    ) + fadeIn(tween(120)),
+                    exit = scaleOut(targetScale = 0.4f, animationSpec = tween(100)) + fadeOut(tween(100)),
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.Check,
                         contentDescription = null,
@@ -1045,18 +1073,29 @@ private fun AppearanceMiniPreview(
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val backdrop = if (isDark) Color(0xFF151718) else Color.White
-    val swatches = remember(palette?.colorsJson, opacity) {
+    val animatedOpacity by animateFloatAsState(
+        targetValue = opacity,
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = 460f),
+        label = "previewOpacity",
+    )
+    val animatedCorner by animateDpAsState(
+        targetValue = cornerRadiusDp.coerceIn(0f, 20f).dp,
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = 460f),
+        label = "previewCorner",
+    )
+    val baseColors = remember(palette?.colorsJson) {
         val raw = palette?.let { parsePaletteColorsJson(it.colorsJson) }.orEmpty()
-        raw.take(3).mapNotNull { parsePaletteColor(it, opacityOverride = opacity) }
+        raw.take(3).mapNotNull { parsePaletteColor(it, opacityOverride = 1f) }
             .ifEmpty {
                 listOf(
-                    Color(0xFF007AFF).copy(alpha = opacity),
-                    Color(0xFF34C759).copy(alpha = opacity),
-                    Color(0xFFFF9500).copy(alpha = opacity),
+                    Color(0xFF007AFF),
+                    Color(0xFF34C759),
+                    Color(0xFFFF9500),
                 )
             }
     }
-    val shape = SquircleShape(cornerRadiusDp.coerceIn(0f, 20f).dp)
+    val shape = remember(animatedCorner) { SquircleShape(animatedCorner) }
+    val swatches = baseColors.map { it.copy(alpha = animatedOpacity) }
 
     Surface(
         modifier = Modifier

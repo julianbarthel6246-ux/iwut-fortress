@@ -10,15 +10,21 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -44,16 +50,20 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -83,10 +93,9 @@ import dev.iwut.fortress.ui.campus.CampusViewModel
 import dev.iwut.fortress.ui.campus.ExamsScreen
 import dev.iwut.fortress.ui.campus.GradesScreen
 import dev.iwut.fortress.ui.campus.NotificationsScreen
-import dev.iwut.fortress.ui.components.CUPERTINO_NAV_DURATION_MS
-import dev.iwut.fortress.ui.components.CupertinoEasing
 import dev.iwut.fortress.ui.components.FloatingNavBar
 import dev.iwut.fortress.ui.components.FortressTab
+import dev.iwut.fortress.ui.components.SpatialNavSpring
 import dev.iwut.fortress.ui.home.HomeScreen
 import dev.iwut.fortress.ui.schedule.CourseDetailBottomSheet
 import dev.iwut.fortress.ui.schedule.CourseQrShareSheet
@@ -451,8 +460,13 @@ private fun FortressRoot(
                 val navScope = rememberCoroutineScope()
                 val haptic = LocalHapticFeedback.current
                 val density = LocalDensity.current
-                val edgeShadowWidth = 18.dp
+                val maxBlurPx = with(density) { 7.dp.toPx() }
+                val navTuckPx = with(density) { 36.dp.toPx() }
+                val subRouteLiftPx = with(density) { 22.dp.toPx() }
+                val sharedAxisSlidePx = with(density) { 26.dp.roundToPx() }
+                val edgeShadowWidth = 20.dp
                 val edgeShadowWidthPx = with(density) { edgeShadowWidth.toPx() }
+                var pendingPopVelocity by remember { mutableFloatStateOf(0f) }
                 val showSubRouteScrim by remember {
                     derivedStateOf { subRouteProgress.value > 0.001f }
                 }
@@ -460,27 +474,27 @@ private fun FortressRoot(
                     derivedStateOf {
                         displayedSubRoute != SubRoute.NONE &&
                             subRouteProgress.value > 0.001f &&
-                            subRouteProgress.value < 0.999f
+                            subRouteProgress.value < 0.995f
                     }
                 }
 
+                // Wait one frame after mounting so initial Compose layout never eats the spring launch.
                 LaunchedEffect(subRoute) {
                     if (subRoute != SubRoute.NONE) {
+                        pendingPopVelocity = 0f
                         displayedSubRoute = subRoute
+                        withFrameNanos { }
                         subRouteProgress.animateTo(
                             targetValue = 1f,
-                            animationSpec = tween(
-                                durationMillis = CUPERTINO_NAV_DURATION_MS,
-                                easing = CupertinoEasing,
-                            ),
+                            animationSpec = SpatialNavSpring,
                         )
                     } else if (displayedSubRoute != SubRoute.NONE) {
+                        val initialVel = pendingPopVelocity
+                        pendingPopVelocity = 0f
                         subRouteProgress.animateTo(
                             targetValue = 0f,
-                            animationSpec = tween(
-                                durationMillis = 340,
-                                easing = CupertinoEasing,
-                            ),
+                            initialVelocity = initialVel,
+                            animationSpec = SpatialNavSpring,
                         )
                         displayedSubRoute = SubRoute.NONE
                     }
@@ -489,29 +503,76 @@ private fun FortressRoot(
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val containerWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
 
-                    // Layer 1: Root 4-tab content + FloatingNavBar move together with pure GPU parallax (zero scale shrink)
+                    // Layer 1: Root 4-tab content recedes smoothly in Z-depth with quantized API 31+ hardware blur
+                    val lastBlurStep = remember { intArrayOf(-1) }
+                    val cachedBlurEffect = remember { arrayOfNulls<androidx.compose.ui.graphics.RenderEffect>(1) }
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                translationX = -0.26f * size.width * subRouteProgress.value
+                                val p = subRouteProgress.value.coerceIn(0f, 1f)
+                                val bgScale = 1f - 0.045f * p
+                                scaleX = bgScale
+                                scaleY = bgScale
+                                alpha = 1f - 0.10f * p
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    val step = if (p > 0.01f && p < 0.999f) {
+                                        (p * 14f).toInt().coerceIn(1, 14)
+                                    } else if (p >= 0.999f) {
+                                        14
+                                    } else {
+                                        0
+                                    }
+                                    if (step != lastBlurStep[0]) {
+                                        lastBlurStep[0] = step
+                                        cachedBlurEffect[0] = if (step > 0) {
+                                            val blurPx = (step / 14f * maxBlurPx).coerceAtLeast(0.5f)
+                                            android.graphics.RenderEffect
+                                                .createBlurEffect(
+                                                    blurPx,
+                                                    blurPx,
+                                                    android.graphics.Shader.TileMode.CLAMP,
+                                                )
+                                                .asComposeRenderEffect()
+                                        } else {
+                                            null
+                                        }
+                                    }
+                                    renderEffect = cachedBlurEffect[0]
+                                }
                             },
                     ) {
                         AnimatedContent(
                             targetState = selectedTab,
                             transitionSpec = {
                                 val forward = targetState.ordinal >= initialState.ordinal
-                                val slideSpec = tween<IntOffset>(
-                                    durationMillis = 260,
-                                    easing = CupertinoEasing,
+                                val enter = fadeIn(
+                                    animationSpec = tween(
+                                        durationMillis = 175,
+                                        delayMillis = 85,
+                                        easing = LinearOutSlowInEasing,
+                                    ),
+                                ) + slideInHorizontally(
+                                    animationSpec = spring(dampingRatio = 0.88f, stiffness = 460f),
+                                ) { if (forward) sharedAxisSlidePx else -sharedAxisSlidePx } + scaleIn(
+                                    animationSpec = spring(dampingRatio = 0.88f, stiffness = 460f),
+                                    initialScale = 0.985f,
                                 )
-                                (slideInHorizontally(animationSpec = slideSpec) { width ->
-                                    if (forward) width / 16 else -width / 16
-                                } + fadeIn(tween(180))).togetherWith(
-                                    slideOutHorizontally(animationSpec = slideSpec) { width ->
-                                        if (forward) -width / 16 else width / 16
-                                    } + fadeOut(tween(130)),
+                                val exit = fadeOut(
+                                    animationSpec = tween(
+                                        durationMillis = 95,
+                                        easing = FastOutLinearInEasing,
+                                    ),
+                                ) + slideOutHorizontally(
+                                    animationSpec = tween(
+                                        durationMillis = 260,
+                                        easing = FastOutSlowInEasing,
+                                    ),
+                                ) { if (forward) -sharedAxisSlidePx else sharedAxisSlidePx } + scaleOut(
+                                    animationSpec = tween(durationMillis = 260),
+                                    targetScale = 0.985f,
                                 )
+                                enter togetherWith exit
                             },
                             label = "mainTabTransition",
                             modifier = Modifier.fillMaxSize(),
@@ -588,21 +649,30 @@ private fun FortressRoot(
                                 )
                             }
                         }
-
-                        // Floating Capsule Bottom Navigation Bar glides smoothly WITH root tabs underneath pushed sub-screens
-                        FloatingNavBar(
-                            selectedTab = selectedTab,
-                            onSelectTab = { tab -> selectedTab = tab },
-                            modifier = Modifier.align(Alignment.BottomCenter),
-                        )
                     }
+
+                    // Independent Floating Liquid-Glass Nav Bar gracefully tucks down as sub-screens expand
+                    FloatingNavBar(
+                        selectedTab = selectedTab,
+                        onSelectTab = { tab -> selectedTab = tab },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .graphicsLayer {
+                                val p = subRouteProgress.value.coerceIn(0f, 1f)
+                                translationY = p * navTuckPx
+                                val navScale = 1f - 0.08f * p
+                                scaleX = navScale
+                                scaleY = navScale
+                                alpha = (1f - p * 1.65f).coerceIn(0f, 1f)
+                            },
+                    )
 
                     // Layer 2: Soft GPU depth scrim over root tabs while a sub-route is pushed (blocks mid-swipe taps)
                     if (showSubRouteScrim) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .graphicsLayer { alpha = subRouteProgress.value * 0.16f }
+                                .graphicsLayer { alpha = subRouteProgress.value * 0.20f }
                                 .background(Color.Black)
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
@@ -612,7 +682,7 @@ private fun FortressRoot(
                         )
                     }
 
-                    // Layer 3: Opaque pushed sub-route with left-edge shadow & interactive iOS swipe-back
+                    // Layer 3: Opaque pushed sub-route with spatial card-expand & dynamic corner-radius morph
                     val activeSubRoute = displayedSubRoute
                     if (activeSubRoute != SubRoute.NONE) {
                         if (showEdgeShadow) {
@@ -621,8 +691,10 @@ private fun FortressRoot(
                                     .fillMaxHeight()
                                     .width(edgeShadowWidth)
                                     .graphicsLayer {
+                                        val p = subRouteProgress.value.coerceIn(0f, 1f)
                                         translationX =
-                                            (1f - subRouteProgress.value) * containerWidthPx - edgeShadowWidthPx
+                                            (1f - p) * containerWidthPx * 0.22f - edgeShadowWidthPx
+                                        alpha = p
                                     }
                                     .background(
                                         Brush.horizontalGradient(
@@ -639,7 +711,20 @@ private fun FortressRoot(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer {
-                                    translationX = (1f - subRouteProgress.value) * size.width
+                                    val p = subRouteProgress.value.coerceIn(0f, 1f)
+                                    val s = 0.945f + 0.055f * p
+                                    val inTransit = p < 0.995f
+                                    scaleX = s
+                                    scaleY = s
+                                    translationX = (1f - p) * size.width * 0.22f
+                                    translationY = (1f - p) * subRouteLiftPx
+                                    alpha = (p * 1.45f).coerceIn(0f, 1f)
+                                    clip = inTransit
+                                    shape = if (inTransit) {
+                                        RoundedCornerShape(((1f - p) * 28f).coerceAtLeast(0f).dp)
+                                    } else {
+                                        RectangleShape
+                                    }
                                 },
                         ) {
                             when (activeSubRoute) {
@@ -683,88 +768,92 @@ private fun FortressRoot(
                                     onBack = { subRoute = SubRoute.NONE },
                                 )
                             }
+                        }
 
-                            // Interactive 20dp left-edge swipe-back strip BELOW the 52dp top bar (never blocks back button taps)
-                            val flickVelocityPxPerSec = with(density) { 550.dp.toPx() }
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.CenterStart)
-                                    .fillMaxHeight()
-                                    .statusBarsPadding()
-                                    .padding(top = 52.dp)
-                                    .width(20.dp)
-                                    .pointerInput(activeSubRoute, containerWidthPx) {
-                                        var dragTotal = 0f
-                                        val velocityTracker = VelocityTracker()
-                                        detectHorizontalDragGestures(
-                                            onDragStart = {
-                                                dragTotal = 0f
-                                                velocityTracker.resetTracking()
-                                            },
-                                            onHorizontalDrag = { change, dragAmount ->
-                                                change.consume()
-                                                velocityTracker.addPosition(
-                                                    change.uptimeMillis,
-                                                    change.position,
+                        // Stationary interactive 20dp left-edge swipe-back strip BELOW the 52dp top bar
+                        // Placed outside Layer 3's graphicsLayer so touch coordinates never jitter during drag
+                        val flickVelocityPxPerSec = with(density) { 550.dp.toPx() }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .fillMaxHeight()
+                                .statusBarsPadding()
+                                .padding(top = 52.dp)
+                                .width(20.dp)
+                                .pointerInput(activeSubRoute, containerWidthPx) {
+                                    var dragTotal = 0f
+                                    val velocityTracker = VelocityTracker()
+                                    detectHorizontalDragGestures(
+                                        onDragStart = {
+                                            dragTotal = 0f
+                                            velocityTracker.resetTracking()
+                                        },
+                                        onHorizontalDrag = { change, dragAmount ->
+                                            change.consume()
+                                            velocityTracker.addPosition(
+                                                change.uptimeMillis,
+                                                change.position,
+                                            )
+                                            dragTotal = (dragTotal + dragAmount).coerceAtLeast(0f)
+                                            val targetProgress =
+                                                (1f - dragTotal / containerWidthPx).coerceIn(0f, 1f)
+                                            navScope.launch {
+                                                subRouteProgress.snapTo(targetProgress)
+                                            }
+                                        },
+                                        onDragCancel = {
+                                            dragTotal = 0f
+                                            velocityTracker.resetTracking()
+                                            navScope.launch {
+                                                subRouteProgress.animateTo(
+                                                    targetValue = 1f,
+                                                    animationSpec = SpatialNavSpring,
                                                 )
-                                                dragTotal = (dragTotal + dragAmount).coerceAtLeast(0f)
-                                                val targetProgress =
-                                                    (1f - dragTotal / containerWidthPx).coerceIn(0f, 1f)
-                                                navScope.launch {
-                                                    subRouteProgress.snapTo(targetProgress)
-                                                }
-                                            },
-                                            onDragCancel = {
-                                                dragTotal = 0f
-                                                velocityTracker.resetTracking()
+                                            }
+                                        },
+                                        onDragEnd = {
+                                            val vx = velocityTracker.calculateVelocity().x
+                                            val shouldPop =
+                                                dragTotal > containerWidthPx * 0.28f ||
+                                                    vx > flickVelocityPxPerSec
+                                            val normalizedVel = -(vx / containerWidthPx).coerceIn(-6f, 6f)
+                                            dragTotal = 0f
+                                            velocityTracker.resetTracking()
+                                            if (shouldPop) {
+                                                pendingPopVelocity = normalizedVel
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                subRoute = SubRoute.NONE
+                                            } else {
                                                 navScope.launch {
                                                     subRouteProgress.animateTo(
                                                         targetValue = 1f,
-                                                        animationSpec = spring(
-                                                            dampingRatio = 0.86f,
-                                                            stiffness = 460f,
-                                                        ),
+                                                        initialVelocity = normalizedVel,
+                                                        animationSpec = SpatialNavSpring,
                                                     )
                                                 }
-                                            },
-                                            onDragEnd = {
-                                                val vx = velocityTracker.calculateVelocity().x
-                                                val shouldPop =
-                                                    dragTotal > containerWidthPx * 0.30f ||
-                                                        vx > flickVelocityPxPerSec
-                                                dragTotal = 0f
-                                                velocityTracker.resetTracking()
-                                                if (shouldPop) {
-                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    subRoute = SubRoute.NONE
-                                                } else {
-                                                    navScope.launch {
-                                                        subRouteProgress.animateTo(
-                                                            targetValue = 1f,
-                                                            animationSpec = spring(
-                                                                dampingRatio = 0.86f,
-                                                                stiffness = 460f,
-                                                            ),
-                                                        )
-                                                    }
-                                                }
-                                            },
-                                        )
-                                    },
-                            )
-                        }
+                                            }
+                                        },
+                                    )
+                                },
+                        )
                     }
 
-                    // Full-screen offline QR scanner overlay with smooth vertical reveal
+                    // Full-screen offline QR scanner overlay with smooth spatial spring reveal
                     AnimatedVisibility(
                         visible = showQrScanner,
                         enter = slideInVertically(
                             initialOffsetY = { it / 6 },
-                            animationSpec = tween(durationMillis = 280, easing = CupertinoEasing),
+                            animationSpec = spring(dampingRatio = 0.86f, stiffness = 430f),
+                        ) + scaleIn(
+                            initialScale = 0.96f,
+                            animationSpec = spring(dampingRatio = 0.86f, stiffness = 430f),
                         ) + fadeIn(tween(180)),
                         exit = slideOutVertically(
                             targetOffsetY = { it / 6 },
-                            animationSpec = tween(durationMillis = 220, easing = CupertinoEasing),
+                            animationSpec = spring(dampingRatio = 0.9f, stiffness = 480f),
+                        ) + scaleOut(
+                            targetScale = 0.96f,
+                            animationSpec = tween(180),
                         ) + fadeOut(tween(150)),
                     ) {
                         QrScannerScreen(

@@ -1,6 +1,7 @@
 package dev.iwut.fortress.ui.campus
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -60,6 +61,7 @@ import dev.iwut.fortress.data.GradeEntity
 import dev.iwut.fortress.ui.components.AnimatedSyncIcon
 import dev.iwut.fortress.ui.components.AppleSubScreenScaffold
 import dev.iwut.fortress.ui.components.FortressBottomSheet
+import dev.iwut.fortress.ui.components.RollingCounterText
 import dev.iwut.fortress.ui.components.SquircleShape
 import dev.iwut.fortress.ui.components.StatusBanner
 import dev.iwut.fortress.ui.components.bounceClickable
@@ -272,7 +274,10 @@ fun GradesScreen(
                     }
 
                     items(itemsInTerm, key = { it.id }) { grade ->
-                        GradeCourseCard(grade = grade)
+                        GradeCourseCard(
+                            grade = grade,
+                            modifier = Modifier.animateItem(),
+                        )
                     }
                 }
             }
@@ -298,7 +303,9 @@ private fun GradeSummaryCard(
     modifier: Modifier = Modifier,
 ) {
     Card(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize(spring(dampingRatio = 0.82f, stiffness = 420f)),
         shape = SquircleShape(18.dp),
         border = BorderStroke(
             0.5.dp,
@@ -329,13 +336,11 @@ private fun GradeSummaryCard(
                         maxLines = 1,
                         softWrap = false,
                     )
-                    Text(
+                    RollingCounterText(
                         text = summary?.let { String.format(Locale.ROOT, "%.3f", it.overallGpa) } ?: "--",
                         style = MaterialTheme.typography.headlineMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        maxLines = 1,
-                        softWrap = false,
                     )
                 }
                 Button(
@@ -382,22 +387,23 @@ private fun SummaryMetric(label: String, value: String) {
             maxLines = 1,
             softWrap = false,
         )
-        Text(
+        RollingCounterText(
             text = value,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onPrimaryContainer,
-            maxLines = 1,
-            softWrap = false,
         )
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun GradeCourseCard(grade: GradeEntity) {
+private fun GradeCourseCard(
+    grade: GradeEntity,
+    modifier: Modifier = Modifier,
+) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         shape = SquircleShape(16.dp),
         border = BorderStroke(
             0.5.dp,

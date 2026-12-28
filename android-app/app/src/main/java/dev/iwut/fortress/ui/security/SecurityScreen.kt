@@ -64,10 +64,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -212,12 +214,19 @@ fun SecurityScreen(
             .background(MaterialTheme.colorScheme.background),
         contentPadding = PaddingValues(bottom = navBarBottom + FLOATING_NAV_BAR_CLEARANCE + 24.dp),
     ) {
-        // Signature Blue-Indigo Gradient Hero Header (zero overlapping negative offset below!)
+        // Signature Blue-Indigo Gradient Hero Header with smooth GPU scroll-parallax
         item(key = "profile-hero") {
             ProfileHeroHeader(
                 profile = uiState.profile,
                 masked = uiState.settings.hideStudentIdentity,
                 isDark = isDark,
+                scrollOffsetPxProvider = {
+                    if (listState.firstVisibleItemIndex == 0) {
+                        listState.firstVisibleItemScrollOffset.toFloat()
+                    } else {
+                        600f
+                    }
+                },
                 onToggleMask = onToggleMaskIdentity,
                 onEditCas = { editingCredential = CredentialTarget.CAS },
             )
@@ -455,6 +464,7 @@ private fun ProfileHeroHeader(
     profile: UserProfileEntity?,
     masked: Boolean,
     isDark: Boolean,
+    scrollOffsetPxProvider: () -> Float,
     onToggleMask: () -> Unit,
     onEditCas: () -> Unit,
 ) {
@@ -468,10 +478,21 @@ private fun ProfileHeroHeader(
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .clipToBounds()
             .background(heroBrush),
     ) {
-        // Subtle geometric diamond watermarks + short bottom edge fade strictly below text
-        Canvas(modifier = Modifier.matchParentSize()) {
+        // Subtle geometric diamond watermarks with smooth GPU scroll-parallax
+        Canvas(
+            modifier = Modifier
+                .matchParentSize()
+                .graphicsLayer {
+                    val scroll = scrollOffsetPxProvider().coerceIn(0f, 600f)
+                    translationY = scroll * 0.28f
+                    val s = 1f + (scroll / 600f) * 0.06f
+                    scaleX = s
+                    scaleY = s
+                },
+        ) {
             fun drawDiamond(cx: Float, cy: Float, radius: Float, alpha: Float) {
                 val path = Path().apply {
                     moveTo(cx, cy - radius)
@@ -486,7 +507,10 @@ private fun ProfileHeroHeader(
             drawDiamond(size.width * 0.87f, size.height * 0.28f, size.height * 0.34f, 0.08f)
             drawDiamond(size.width * 0.72f, size.height * 0.62f, size.height * 0.18f, 0.05f)
             drawDiamond(size.width * 0.13f, size.height * 0.74f, size.height * 0.16f, 0.05f)
+        }
 
+        // Stationary bottom edge fade pinned strictly to the bottom of the hero
+        Canvas(modifier = Modifier.matchParentSize()) {
             val fadeStart = (size.height - 20.dp.toPx()).coerceAtLeast(size.height * 0.84f)
             drawRect(
                 brush = Brush.verticalGradient(
