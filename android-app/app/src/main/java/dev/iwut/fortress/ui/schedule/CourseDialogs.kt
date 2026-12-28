@@ -123,7 +123,11 @@ fun CourseDetailBottomSheet(
         selectedPalette?.let { parsePaletteOverridesJson(it.overridesJson)[activeCourse.name] }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -348,7 +352,11 @@ fun CourseQrShareSheet(
         }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -366,8 +374,8 @@ fun CourseQrShareSheet(
             QrSharePreviewContent(
                 shareState = shareState,
                 contentDescription = "课程分享二维码",
-                clipboardLabel = "iWUT 课程分享",
-                helperText = "对方使用 iWUT Fortress 离线扫码或打开 iwut://share 链接即可预览导入（经隔离进程解析）。",
+                clipboardLabel = "课程分享",
+                helperText = "扫码或打开分享链接即可预览导入",
                 errorFallback = "无法生成分享二维码：课程数据超出 QR 容量限制",
                 extraAction = { shareUrl, bitmap ->
                     Button(
@@ -768,7 +776,11 @@ fun WeekPickerBottomSheet(
     onJumpToCurrent: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -857,11 +869,6 @@ fun ShareImportPreviewDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "已通过零权限隔离进程（isolatedProcess）完成安全校验。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
                 when (result) {
                     is IsolatedShareResult.Course -> {
                         Text("课程：${result.payload.name}", fontWeight = FontWeight.SemiBold)

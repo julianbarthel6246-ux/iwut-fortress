@@ -132,7 +132,7 @@ fun launchBiometricPrompt(
     cipher: Cipher,
     title: String,
     subtitle: String,
-    missingCipherMessage: String = "未获得硬件授权的加密凭据",
+    missingCipherMessage: String = "身份验证未完成",
     onAuthenticated: (Cipher) -> Unit,
     onError: (String) -> Unit,
 ): BiometricPrompt? {
@@ -172,7 +172,7 @@ fun launchBiometricPrompt(
             prompt.authenticate(promptInfo, BiometricPrompt.CryptoObject(cipher))
         }
     }.onFailure { err ->
-        onError(err.message ?: "无法唤起强生物识别验证")
+        onError(err.message ?: "无法唤起生物识别验证")
     }.getOrNull()
 }
 
@@ -234,7 +234,7 @@ fun QrSharePreviewContent(
                     CircularProgressIndicator()
                 }
                 Text(
-                    text = "正在生成离线分享二维码…",
+                    text = "正在生成分享二维码…",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

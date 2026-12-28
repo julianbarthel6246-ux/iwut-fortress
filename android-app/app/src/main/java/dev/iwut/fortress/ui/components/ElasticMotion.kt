@@ -1,0 +1,428 @@
+package dev.iwut.fortress.ui.components
+
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+val FLOATING_NAV_BAR_CLEARANCE = 96.dp
+
+enum class FortressTab(
+    val label: String,
+    val unselectedIcon: ImageVector,
+    val selectedIcon: ImageVector,
+    val accent: Color,
+) {
+    HOME(
+        label = "首页",
+        unselectedIcon = Icons.Outlined.Home,
+        selectedIcon = Icons.Rounded.Home,
+        accent = Color(0xFF007AFF),
+    ),
+    SCHEDULE(
+        label = "课表",
+        unselectedIcon = Icons.Outlined.CalendarMonth,
+        selectedIcon = Icons.Rounded.CalendarMonth,
+        accent = Color(0xFF34C759),
+    ),
+    FUNCTIONS(
+        label = "功能",
+        unselectedIcon = Icons.Outlined.GridView,
+        selectedIcon = Icons.Rounded.GridView,
+        accent = Color(0xFFAF52DE),
+    ),
+    PROFILE(
+        label = "我的",
+        unselectedIcon = Icons.Outlined.Person,
+        selectedIcon = Icons.Rounded.Person,
+        accent = Color(0xFFFF9500),
+    ),
+}
+
+fun Modifier.bounceClickable(
+    enabled: Boolean = true,
+    scaleDown: Float = 0.95f,
+    haptic: Boolean = true,
+    onClick: () -> Unit,
+): Modifier = composed {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed && enabled) scaleDown else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "bounceScale",
+    )
+    val hapticFeedback = LocalHapticFeedback.current
+
+    this
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .clickable(
+            interactionSource = interactionSource,
+            indication = null,
+            enabled = enabled,
+            onClick = {
+                if (haptic) {
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                onClick()
+            },
+        )
+}
+
+@Composable
+fun FloatingNavBar(
+    selectedTab: FortressTab,
+    onSelectTab: (FortressTab) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val tabs = FortressTab.entries
+    val selectedIndex = selectedTab.ordinal
+    val barBg = if (isDark) {
+        Color(0xFF1E2022).copy(alpha = 0.92f)
+    } else {
+        Color.White.copy(alpha = 0.92f)
+    }
+    val borderColor = if (isDark) {
+        Color.White.copy(alpha = 0.12f)
+    } else {
+        Color.Black.copy(alpha = 0.06f)
+    }
+    val shadowColor = Color.Black.copy(alpha = if (isDark) 0.45f else 0.14f)
+
+    Box(
+        modifier = modifier
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 10.dp)
+            .height(64.dp)
+            .fillMaxWidth()
+            .shadow(
+                elevation = 16.dp,
+                shape = CircleShape,
+                ambientColor = shadowColor,
+                spotColor = shadowColor,
+            )
+            .clip(CircleShape)
+            .background(barBg)
+            .border(width = 0.8.dp, color = borderColor, shape = CircleShape)
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+    ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val tabWidth = maxWidth / tabs.size
+            val indicatorOffsetX by animateDpAsState(
+                targetValue = tabWidth * selectedIndex,
+                animationSpec = spring(
+                    dampingRatio = 0.68f,
+                    stiffness = 360f,
+                ),
+                label = "navPillOffset",
+            )
+            val pillColor by animateColorAsState(
+                targetValue = selectedTab.accent.copy(alpha = if (isDark) 0.22f else 0.13f),
+                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                label = "navPillColor",
+            )
+
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(x = indicatorOffsetX.roundToPx(), y = 0) }
+                    .width(tabWidth)
+                    .fillMaxHeight()
+                    .clip(CircleShape)
+                    .background(pillColor),
+            )
+
+            Row(modifier = Modifier.fillMaxSize()) {
+                tabs.forEach { tab ->
+                    FloatingNavTabItem(
+                        tab = tab,
+                        selected = tab == selectedTab,
+                        onClick = { onSelectTab(tab) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FloatingNavTabItem(
+    tab: FortressTab,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val haptic = LocalHapticFeedback.current
+
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.86f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "tabPressScale",
+    )
+    val iconScale by animateFloatAsState(
+        targetValue = if (selected) 1.08f else 1f,
+        animationSpec = spring(
+            dampingRatio = 0.56f,
+            stiffness = 420f,
+        ),
+        label = "tabIconScale",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) tab.accent else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = tween(durationMillis = 180),
+        label = "tabColor",
+    )
+
+    Column(
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+            .clip(CircleShape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                },
+            ),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Crossfade(
+            targetState = selected,
+            animationSpec = tween(durationMillis = 160),
+            label = "tabIconCrossfade",
+        ) { isSelected ->
+            Icon(
+                imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
+                contentDescription = tab.label,
+                tint = contentColor,
+                modifier = Modifier
+                    .size(22.dp)
+                    .graphicsLayer {
+                        scaleX = iconScale
+                        scaleY = iconScale
+                    },
+            )
+        }
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = tab.label,
+            color = contentColor,
+            fontSize = 11.sp,
+            lineHeight = 13.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+fun MenuGroup(
+    modifier: Modifier = Modifier,
+    title: String? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        if (!title.isNullOrBlank()) {
+            Text(
+                text = title,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 14.dp, bottom = 6.dp),
+            )
+        }
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(
+                width = 0.6.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+            ),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                content = content,
+            )
+        }
+    }
+}
+
+@Composable
+fun MenuDivider() {
+    HorizontalDivider(
+        modifier = Modifier.padding(start = 58.dp),
+        thickness = 0.6.dp,
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+    )
+}
+
+@Composable
+fun MenuItem(
+    icon: ImageVector,
+    iconBg: Color,
+    label: String,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    value: String? = null,
+    labelColor: Color = Color.Unspecified,
+    enabled: Boolean = true,
+    trailing: (@Composable () -> Unit)? = null,
+    onClick: (() -> Unit)? = null,
+) {
+    val rowModifier = if (onClick != null) {
+        modifier
+            .fillMaxWidth()
+            .bounceClickable(enabled = enabled, scaleDown = 0.985f, onClick = onClick)
+    } else {
+        modifier.fillMaxWidth()
+    }
+    val resolvedLabelColor = if (labelColor == Color.Unspecified) {
+        MaterialTheme.colorScheme.onSurface
+    } else {
+        labelColor
+    }
+
+    Row(
+        modifier = rowModifier.padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(iconBg),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = label,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (enabled) resolvedLabelColor else resolvedLabelColor.copy(alpha = 0.45f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        if (!value.isNullOrBlank()) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = value,
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+        if (trailing != null) {
+            Spacer(modifier = Modifier.width(8.dp))
+            trailing()
+        } else if (onClick != null) {
+            Spacer(modifier = Modifier.width(4.dp))
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}

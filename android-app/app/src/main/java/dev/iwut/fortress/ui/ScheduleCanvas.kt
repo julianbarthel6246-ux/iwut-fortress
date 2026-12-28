@@ -4,20 +4,23 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -38,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.iwut.fortress.data.AppSettingsEntity
@@ -45,6 +49,8 @@ import dev.iwut.fortress.data.CourseEntity
 import dev.iwut.fortress.data.CourseSource
 import dev.iwut.fortress.data.PaletteEntity
 import dev.iwut.fortress.notification.CampusTime
+import dev.iwut.fortress.ui.components.FLOATING_NAV_BAR_CLEARANCE
+import dev.iwut.fortress.ui.components.bounceClickable
 import dev.iwut.fortress.ui.schedule.CourseSlotCluster
 import dev.iwut.fortress.ui.schedule.ResolvedPalette
 import dev.iwut.fortress.ui.schedule.buildWeekHeaders
@@ -71,6 +77,9 @@ fun ScheduleGrid(
     onClusterClick: (CourseSlotCluster) -> Unit = {},
 ) {
     val density = LocalDensity.current
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val canvasBg = if (isDark) Color(0xFF151718) else Color.White
+
     val activeInWeek = remember(courses, currentWeek) {
         courses.filter {
             currentWeek in it.weekStart..it.weekEnd &&
@@ -96,14 +105,18 @@ fun ScheduleGrid(
         if (todayDayIndex >= 0) currentTimeRowPosition(sections, nowMs) else null
     }
 
-    val gridLineColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-    val todayTint = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f)
-    val indicatorColor = Color(0xFFD93025)
+    val gridLineColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+    val todayTint = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.07f else 0.04f)
+    val indicatorColor = Color(0xFFEF4444)
     val cornerRadius = settings.cardCornerRadiusDp.coerceIn(0f, 24f).dp
     val totalGridHeight = ROW_HEIGHT * sections.size
     val scrollState = rememberScrollState()
 
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(canvasBg),
+    ) {
         wallpaperBitmap?.let { bmp ->
             val blurModifier = if (settings.wallpaperBlurDp > 0f) {
                 Modifier.blur(settings.wallpaperBlurDp.coerceAtMost(28f).dp)
@@ -121,7 +134,7 @@ fun ScheduleGrid(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.background.copy(alpha = 0.35f)),
+                    .background(canvasBg.copy(alpha = 0.3f)),
             )
         }
 
@@ -130,7 +143,7 @@ fun ScheduleGrid(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface.copy(alpha = if (wallpaperBitmap != null) 0.85f else 1f))
+                    .background(canvasBg.copy(alpha = if (wallpaperBitmap != null) 0.86f else 1f))
                     .padding(vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -149,44 +162,57 @@ fun ScheduleGrid(
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(
-                                if (header.isToday) {
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f)
-                                } else {
-                                    Color.Transparent
-                                },
-                            )
-                            .padding(vertical = 3.dp),
+                            .padding(vertical = 2.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(
                             text = header.shortLabel,
                             fontSize = 11.sp,
-                            fontWeight = if (header.isToday) FontWeight.Bold else FontWeight.Medium,
+                            fontWeight = if (header.isToday) FontWeight.SemiBold else FontWeight.Medium,
                             color = if (header.isToday) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
+                                MaterialTheme.colorScheme.primary
                             } else {
                                 MaterialTheme.colorScheme.onSurface
                             },
                         )
                         if (header.dateLabel.isNotEmpty()) {
-                            Text(
-                                text = header.dateLabel,
-                                fontSize = 10.sp,
-                                color = if (header.isToday) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (header.isToday) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            Color.Transparent
+                                        },
+                                    )
+                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = header.dateLabel,
+                                    fontSize = 10.sp,
+                                    fontWeight = if (header.isToday) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (header.isToday) {
+                                        Color.White
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                            }
                         }
                     }
                 }
             }
 
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = gridLineColor,
+            )
+
             // Vertically scrollable time axis + 7-column course grid
-            Box(
+            Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
@@ -203,8 +229,8 @@ fun ScheduleGrid(
                             .width(TIME_AXIS_WIDTH)
                             .fillMaxHeight()
                             .background(
-                                MaterialTheme.colorScheme.surface.copy(
-                                    alpha = if (wallpaperBitmap != null) 0.72f else 0.9f,
+                                canvasBg.copy(
+                                    alpha = if (wallpaperBitmap != null) 0.72f else 0.95f,
                                 ),
                             ),
                     ) {
@@ -249,10 +275,14 @@ fun ScheduleGrid(
                             cluster to bounds
                         }
                     }
-                    val strokePx = with(density) { 1.dp.toPx() }
+                    val strokePx = with(density) { 0.8.dp.toPx() }
                     val hairlinePx = with(density) { 2.dp.toPx() }
 
-                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                    ) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             val cols = 7
                             val colW = size.width / cols
@@ -338,6 +368,14 @@ fun ScheduleGrid(
                         }
                     }
                 }
+
+                // Bottom clearance so evening courses scroll cleanly above the floating capsule bar
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .height(FLOATING_NAV_BAR_CLEARANCE + 24.dp),
+                )
             }
         }
     }
@@ -348,13 +386,13 @@ private fun CourseClusterCard(
     cluster: CourseSlotCluster,
     palette: ResolvedPalette,
     opacity: Float,
-    cornerRadius: androidx.compose.ui.unit.Dp,
+    cornerRadius: Dp,
     onClick: () -> Unit,
 ) {
     val primary = cluster.courses.first()
     val bg = resolveCourseColor(primary.name, palette, opacity)
     val textColor = if (bg.copy(alpha = 1f).luminance() > 0.58f) {
-        Color(0xFF141B24)
+        Color(0xFF11181C)
     } else {
         Color.White
     }
@@ -365,10 +403,10 @@ private fun CourseClusterCard(
         modifier = Modifier
             .fillMaxSize()
             .padding(2.dp)
+            .bounceClickable(scaleDown = 0.96f, haptic = false, onClick = onClick)
             .clip(RoundedCornerShape(cornerRadius))
             .background(bg)
-            .clickable(onClick = onClick)
-            .padding(4.dp),
+            .padding(horizontal = 4.dp, vertical = 5.dp),
     ) {
         Column(
             modifier = Modifier.fillMaxSize(),
@@ -404,7 +442,7 @@ private fun CourseClusterCard(
                 ) {
                     if (isLab) {
                         Surface(
-                            color = Color.Black.copy(alpha = 0.25f),
+                            color = Color.Black.copy(alpha = 0.22f),
                             shape = RoundedCornerShape(4.dp),
                         ) {
                             Text(
@@ -418,7 +456,7 @@ private fun CourseClusterCard(
                     }
                     if (extraCount > 0) {
                         Surface(
-                            color = Color(0xFFB3261E),
+                            color = Color(0xFFEF4444),
                             shape = RoundedCornerShape(4.dp),
                         ) {
                             Text(

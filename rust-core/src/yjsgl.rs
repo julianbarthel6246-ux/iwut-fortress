@@ -14,9 +14,7 @@ use crate::crypto::SecretCredentials;
 use crate::jwxt::{clean_str, parse_exam_time, verify_expected_student_id};
 use crate::models::{CourseItem, ExamItem, IwutError, TermSchedule};
 use crate::time::{epoch_ms_to_cst_ymd, map_13_to_16_section, MAX_SECTION, MAX_WEEK};
-use crate::tls::{
-    ensure_allowed_whut_url, map_reqwest_error, send_whut_json, TlsPolicyFailureSlot,
-};
+use crate::tls::{send_whut_json, send_whut_request, TlsPolicyFailureSlot};
 
 pub const MASTER_CAS_SERVICE: &str =
     "https://yjsgl.whut.edu.cn/cas/CasLogin.ashx?redirectUrl=";
@@ -509,13 +507,13 @@ async fn ensure_master_session(
     let csrf = match read_csrf_cookie(jar) {
         Ok(c) => c,
         Err(_) => {
-            policy_failure.take();
-            let resp = client
-                .get(MASTER_MAIN_URL)
-                .send()
-                .await
-                .map_err(|e| map_reqwest_error(e, policy_failure, "yjsgl MainFrame.htm"))?;
-            ensure_allowed_whut_url(resp.url().as_str())?;
+            let resp = send_whut_request(
+                client,
+                client.get(MASTER_MAIN_URL),
+                policy_failure,
+                "yjsgl MainFrame.htm",
+            )
+            .await?;
             if !resp.status().is_success() {
                 return Err(IwutError::Network {
                     detail: format!("yjsgl MainFrame.htm returned HTTP {}", resp.status()),
@@ -594,7 +592,7 @@ async fn yjs_ajax(
     .header("Accept", "application/json")
     .header("Referer", MASTER_MAIN_URL);
 
-    send_whut_json(builder, policy_failure, uri_template).await
+    send_whut_json(client, builder, policy_failure, uri_template).await
 }
 
 pub async fn fetch_master_schedule(

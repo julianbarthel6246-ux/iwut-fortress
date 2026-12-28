@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use reqwest::redirect::Policy;
+use reqwest::{Method, StatusCode};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::WebPkiServerVerifier;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -146,16 +147,171 @@ pub fn map_reqwest_error(
     }
 }
 
+const MAX_REDIRECTS: usize = 10;
+
+pub(crate) fn resolve_and_upgrade_whut_redirect(
+    base: &Url,
+    location: &str,
+    policy_failure: &TlsPolicyFailureSlot,
+) -> Result<Url, IwutError> {
+    let trimmed = location.trim();
+    if trimmed.is_empty() {
+        return Err(IwutError::Parse {
+            detail: "empty redirect location".into(),
+        });
+    }
+    let mut next = base.join(trimmed).map_err(|e| IwutError::Parse {
+        detail: format!("invalid redirect url: {e}"),
+    })?;
+    match next.scheme() {
+        "https" | "http" => {}
+        _ => {
+            let bad = next.as_str().to_string();
+            policy_failure.record_disallowed_host(bad.clone());
+            return Err(IwutError::DisallowedHost { host: bad });
+        }
+    }
+    let host = next.host_str().unwrap_or_default();
+    if !is_allowed_whut_host(host) {
+        policy_failure.record_disallowed_host(host.to_string());
+        return Err(IwutError::DisallowedHost {
+            host: host.to_string(),
+        });
+    }
+    if next.scheme() == "http" {
+        if next.port() == Some(80) {
+            let _ = next.set_port(None);
+        }
+        if next.set_scheme("https").is_err() {
+            let bad = next.as_str().to_string();
+            policy_failure.record_disallowed_host(bad.clone());
+            return Err(IwutError::DisallowedHost { host: bad });
+        }
+        if next.port() == Some(80) {
+            let _ = next.set_port(None);
+        }
+    }
+    Ok(next)
+}
+
+pub(crate) async fn send_whut_request_keep_pin(
+    client: &reqwest::Client,
+    initial: reqwest::RequestBuilder,
+    policy_failure: &TlsPolicyFailureSlot,
+    label: &str,
+) -> Result<reqwest::Response, IwutError> {
+    let initial_req = initial
+        .build()
+        .map_err(|e| map_reqwest_error(e, policy_failure, label))?;
+    let accept_header = initial_req.headers().get(reqwest::header::ACCEPT).cloned();
+    let mut method = initial_req.method().clone();
+    let mut replay_req = if method != Method::GET && method != Method::HEAD {
+        initial_req.try_clone()
+    } else {
+        None
+    };
+    let mut prev_host = initial_req.url().host_str().map(str::to_ascii_lowercase);
+
+    let mut resp = client
+        .execute(initial_req)
+        .await
+        .map_err(|e| map_reqwest_error(e, policy_failure, label))?;
+
+    let mut hops: usize = 0;
+    loop {
+        let status = resp.status();
+        if !matches!(
+            status,
+            StatusCode::MOVED_PERMANENTLY
+                | StatusCode::FOUND
+                | StatusCode::SEE_OTHER
+                | StatusCode::TEMPORARY_REDIRECT
+                | StatusCode::PERMANENT_REDIRECT
+        ) {
+            break;
+        }
+        let Some(location_header) = resp.headers().get(reqwest::header::LOCATION) else {
+            break;
+        };
+        if hops >= MAX_REDIRECTS {
+            return Err(IwutError::Network {
+                detail: format!("{label}: too many redirects"),
+            });
+        }
+        let location = std::str::from_utf8(location_header.as_bytes()).map_err(|_| {
+            IwutError::Parse {
+                detail: format!("{label}: non-UTF-8 redirect Location header"),
+            }
+        })?;
+        let next_url = resolve_and_upgrade_whut_redirect(resp.url(), location, policy_failure)?;
+        hops += 1;
+        drop(resp);
+
+        let preserve_non_get = matches!(
+            status,
+            StatusCode::TEMPORARY_REDIRECT | StatusCode::PERMANENT_REDIRECT
+        ) && method != Method::GET
+            && method != Method::HEAD;
+
+        if preserve_non_get {
+            let Some(mut next_req) = replay_req.as_ref().and_then(reqwest::Request::try_clone)
+            else {
+                return Err(IwutError::Network {
+                    detail: format!("{label}: cannot replay {method} redirect"),
+                });
+            };
+            let next_host = next_url.host_str().map(str::to_ascii_lowercase);
+            if prev_host != next_host {
+                next_req.headers_mut().remove(reqwest::header::AUTHORIZATION);
+                next_req.headers_mut().remove(reqwest::header::COOKIE);
+            }
+            *next_req.url_mut() = next_url;
+            prev_host = next_host;
+            resp = client
+                .execute(next_req)
+                .await
+                .map_err(|e| map_reqwest_error(e, policy_failure, label))?;
+        } else {
+            let next_method = if method == Method::HEAD && status != StatusCode::SEE_OTHER {
+                Method::HEAD
+            } else {
+                Method::GET
+            };
+            method = next_method.clone();
+            replay_req = None;
+            prev_host = next_url.host_str().map(str::to_ascii_lowercase);
+            let mut builder = client.request(next_method, next_url);
+            if let Some(ref accept) = accept_header {
+                builder = builder.header(reqwest::header::ACCEPT, accept.clone());
+            }
+            resp = builder
+                .send()
+                .await
+                .map_err(|e| map_reqwest_error(e, policy_failure, label))?;
+        }
+    }
+
+    ensure_allowed_whut_url(resp.url().as_str())?;
+    Ok(resp)
+}
+
+pub(crate) async fn send_whut_request(
+    client: &reqwest::Client,
+    initial: reqwest::RequestBuilder,
+    policy_failure: &TlsPolicyFailureSlot,
+    label: &str,
+) -> Result<reqwest::Response, IwutError> {
+    policy_failure.take();
+    send_whut_request_keep_pin(client, initial, policy_failure, label).await
+}
+
 pub(crate) async fn send_whut_json_keep_pin(
+    client: &reqwest::Client,
     req: reqwest::RequestBuilder,
     policy_failure: &TlsPolicyFailureSlot,
     label: &str,
 ) -> Result<serde_json::Value, IwutError> {
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| map_reqwest_error(e, policy_failure, label))?;
-    ensure_allowed_whut_url(resp.url().as_str())?;
+    let resp = send_whut_request_keep_pin(client, req, policy_failure, label).await?;
     let status = resp.status();
     if !status.is_success() {
         return Err(IwutError::Network {
@@ -172,32 +328,13 @@ pub(crate) async fn send_whut_json_keep_pin(
 }
 
 pub(crate) async fn send_whut_json(
+    client: &reqwest::Client,
     req: reqwest::RequestBuilder,
     policy_failure: &TlsPolicyFailureSlot,
     label: &str,
 ) -> Result<serde_json::Value, IwutError> {
     policy_failure.take();
-    send_whut_json_keep_pin(req, policy_failure, label).await
-}
-
-fn validate_redirect(
-    previous_len: usize,
-    next: &Url,
-    policy_failure: &TlsPolicyFailureSlot,
-) -> Result<(), &'static str> {
-    if previous_len >= 10 {
-        return Err("too many redirects");
-    }
-    if next.scheme() != "https" {
-        policy_failure.record_disallowed_host(next.as_str().to_string());
-        return Err("blocked non-HTTPS redirect");
-    }
-    let host = next.host_str().unwrap_or_default();
-    if !is_allowed_whut_host(host) {
-        policy_failure.record_disallowed_host(host.to_string());
-        return Err("blocked off-domain redirect");
-    }
-    Ok(())
+    send_whut_json_keep_pin(client, req, policy_failure, label).await
 }
 
 #[derive(Debug)]
@@ -409,7 +546,7 @@ pub fn build_wut_http_client_with_jar(
         strict_pinning,
         WHUT_CA_SPKI_PINS,
         WHUT_EXPECTED_ORG,
-        Arc::clone(&policy_failure),
+        policy_failure,
     )?);
     let provider = Arc::new(ring_crypto_provider());
     let tls_config = ClientConfig::builder_with_provider(provider)
@@ -421,19 +558,12 @@ pub fn build_wut_http_client_with_jar(
         .with_custom_certificate_verifier(verifier)
         .with_no_client_auth();
 
-    let redirect_policy = Policy::custom(move |attempt| {
-        match validate_redirect(attempt.previous().len(), attempt.url(), &policy_failure) {
-            Ok(()) => attempt.follow(),
-            Err(msg) => attempt.error(msg),
-        }
-    });
-
     let jar = Arc::new(reqwest::cookie::Jar::default());
     let client = reqwest::Client::builder()
         .use_preconfigured_tls(tls_config)
         .https_only(true)
         .no_proxy()
-        .redirect(redirect_policy)
+        .redirect(Policy::none())
         .cookie_provider(Arc::clone(&jar))
         .timeout(std::time::Duration::from_secs(20))
         .user_agent(
@@ -993,8 +1123,11 @@ RnIx
     #[test]
     fn test_redirect_policy_records_disallowed_host_and_maps_error() {
         let slot = Arc::new(TlsPolicyFailureSlot::default());
-        let allowed = Url::parse("https://jwxt.whut.edu.cn/jwapp").expect("url");
-        assert!(validate_redirect(0, &allowed, &slot).is_ok());
+        let base = Url::parse("https://talent.whut.edu.cn/?ticket=ST-1").expect("url");
+
+        let allowed = resolve_and_upgrade_whut_redirect(&base, "https://jwxt.whut.edu.cn/jwapp", &slot)
+            .expect("https whut host must be allowed");
+        assert_eq!(allowed.as_str(), "https://jwxt.whut.edu.cn/jwapp");
         assert_eq!(slot.take(), None);
 
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -1004,8 +1137,12 @@ RnIx
             .expect("build client")
             .0;
 
-        let off_domain = Url::parse("https://evil.example.com/steal").expect("url");
-        assert!(validate_redirect(1, &off_domain, &slot).is_err());
+        let off_domain =
+            resolve_and_upgrade_whut_redirect(&base, "https://evil.example.com/steal", &slot);
+        assert!(matches!(
+            off_domain,
+            Err(IwutError::DisallowedHost { ref host }) if host == "evil.example.com"
+        ));
         let req_err = rt
             .block_on(client.get("http://zhlgd.whut.edu.cn").send())
             .expect_err("http URL must fail");
@@ -1014,17 +1151,77 @@ RnIx
             IwutError::DisallowedHost { ref host } if host == "evil.example.com"
         ));
 
-        let non_https = Url::parse("http://zhlgd.whut.edu.cn/tpass/login").expect("url");
-        assert!(validate_redirect(1, &non_https, &slot).is_err());
+        let http_off_domain =
+            resolve_and_upgrade_whut_redirect(&base, "http://evil.example.com/index.html", &slot);
+        assert!(matches!(
+            http_off_domain,
+            Err(IwutError::DisallowedHost { ref host }) if host == "evil.example.com"
+        ));
+        assert_eq!(
+            slot.take(),
+            Some(TlsPolicyFailure::DisallowedHost("evil.example.com".into()))
+        );
+
+        let js_scheme = resolve_and_upgrade_whut_redirect(&base, "javascript:alert(1)", &slot);
+        assert!(matches!(
+            js_scheme,
+            Err(IwutError::DisallowedHost { ref host }) if host == "javascript:alert(1)"
+        ));
         let req_err2 = rt
             .block_on(client.get("http://zhlgd.whut.edu.cn").send())
             .expect_err("http URL must fail");
         assert!(matches!(
             map_reqwest_error(req_err2, &slot, "redirect"),
-            IwutError::DisallowedHost { ref host } if host == "http://zhlgd.whut.edu.cn/tpass/login"
+            IwutError::DisallowedHost { ref host } if host == "javascript:alert(1)"
         ));
+    }
 
-        assert!(validate_redirect(10, &allowed, &slot).is_err());
+    #[test]
+    fn test_resolve_and_upgrade_whut_redirect_upgrades_same_domain_http_and_relative() {
+        let slot = TlsPolicyFailureSlot::default();
+        let base = Url::parse("https://talent.whut.edu.cn/?ticket=ST-1").expect("url");
+
+        let upgraded = resolve_and_upgrade_whut_redirect(
+            &base,
+            "http://talent.whut.edu.cn/index.html",
+            &slot,
+        )
+        .expect("http talent redirect must upgrade to https");
+        assert_eq!(upgraded.as_str(), "https://talent.whut.edu.cn/index.html");
         assert_eq!(slot.take(), None);
+
+        let upgraded_port80 = resolve_and_upgrade_whut_redirect(
+            &base,
+            "http://talent.whut.edu.cn:80/index.html?a=1",
+            &slot,
+        )
+        .expect("http:80 talent redirect must upgrade to https without :80");
+        assert_eq!(
+            upgraded_port80.as_str(),
+            "https://talent.whut.edu.cn/index.html?a=1"
+        );
+        assert_eq!(slot.take(), None);
+
+        let relative = resolve_and_upgrade_whut_redirect(&base, "/index.html", &slot)
+            .expect("relative redirect must resolve on https");
+        assert_eq!(relative.as_str(), "https://talent.whut.edu.cn/index.html");
+        assert_eq!(slot.take(), None);
+
+        for rejected in [
+            "http://evil.example.com/index.html",
+            "https://evil.example.com/",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "file:///etc/passwd",
+        ] {
+            assert!(
+                matches!(
+                    resolve_and_upgrade_whut_redirect(&base, rejected, &slot),
+                    Err(IwutError::DisallowedHost { .. })
+                ),
+                "expected DisallowedHost for {rejected}"
+            );
+            assert!(slot.take().is_some());
+        }
     }
 }

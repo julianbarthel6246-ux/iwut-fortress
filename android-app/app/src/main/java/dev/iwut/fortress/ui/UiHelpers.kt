@@ -18,8 +18,8 @@ internal fun formatFriendlyError(
     invalidCredentialsMessage: String = "学号或密码不正确，请检查后重试",
 ): String = when (error) {
     is IwutException.InvalidCredentials -> invalidCredentialsMessage
-    is IwutException.CertificatePinMismatch -> "安全证书指纹不匹配（${error.host}），已拦截请求"
-    is IwutException.DisallowedHost -> "已拦截非白名单域名（${error.host}）"
+    is IwutException.CertificatePinMismatch -> "连接证书校验未通过（${error.host}）"
+    is IwutException.DisallowedHost -> "不支持的链接地址（${error.host}）"
     is IwutException.Network -> "网络异常：${error.detail}"
     is IwutException.Parse -> "解析失败：${error.detail}"
     is IwutException.Crypto -> "加密错误：${error.detail}"

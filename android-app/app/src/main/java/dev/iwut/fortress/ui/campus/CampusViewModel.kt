@@ -124,7 +124,7 @@ class CampusViewModel(
         }
         viewModelScope.launch {
             try {
-                _uiState.update { it.copy(syncState = CampusSyncState.Loading("正在直连同步本科成绩…")) }
+                _uiState.update { it.copy(syncState = CampusSyncState.Loading("正在同步本科成绩…")) }
                 val items = repository.syncGrades()
                 _uiState.update {
                     it.copy(syncState = CampusSyncState.Success("成绩同步完成（共 ${items.size} 门）"))
@@ -151,7 +151,7 @@ class CampusViewModel(
     fun syncExams() {
         viewModelScope.launch {
             try {
-                _uiState.update { it.copy(syncState = CampusSyncState.Loading("正在直连同步考试安排…")) }
+                _uiState.update { it.copy(syncState = CampusSyncState.Loading("正在同步考试安排…")) }
                 val items = repository.syncExams()
                 repository.dispatchScheduleMutated(onScheduleMutated)
                 _uiState.update {
@@ -265,7 +265,7 @@ class CampusViewModel(
     }
 
     private fun formatCampusError(error: Throwable): String =
-        formatFriendlyError(error, invalidCredentialsMessage = "学号或密码不正确，请前往安全中心更新")
+        formatFriendlyError(error, invalidCredentialsMessage = "学号或密码不正确，请前往「我的」更新账号")
 
     class Factory(
         private val repository: CampusRepository,

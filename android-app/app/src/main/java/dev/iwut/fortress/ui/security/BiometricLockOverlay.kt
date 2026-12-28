@@ -1,6 +1,7 @@
 package dev.iwut.fortress.ui.security
 
 import androidx.biometric.BiometricPrompt
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,13 +12,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -32,6 +33,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -47,8 +50,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Full-screen Material 3 unlock gate enforcing strict `BIOMETRIC_STRONG` + `CryptoObject`
- * (zero weak-biometric or device PIN fallback) and non-destructive Tier-2 invalidation recovery.
+ * Full-screen unlock gate enforcing strict `BIOMETRIC_STRONG` + `CryptoObject`
+ * and non-destructive Tier-2 invalidation recovery.
  */
 @Composable
 fun BiometricLockOverlay(
@@ -79,7 +82,7 @@ fun BiometricLockOverlay(
             scope.launch { sessionLock.markBiometricInvalidated() }
             return
         } catch (e: Exception) {
-            errorMessage = e.message ?: "无法初始化硬件解密器"
+            errorMessage = e.message ?: "无法唤起生物识别验证"
             return
         }
 
@@ -92,9 +95,9 @@ fun BiometricLockOverlay(
         activePrompt = launchBiometricPrompt(
             activity = activity,
             cipher = cipher,
-            title = "解锁 iWUT Fortress",
-            subtitle = "仅支持强生物识别（BIOMETRIC_STRONG）",
-            missingCipherMessage = "未获得硬件授权的解密凭据",
+            title = "解锁应用",
+            subtitle = "验证身份以继续使用",
+            missingCipherMessage = "身份验证未完成",
             onAuthenticated = { authedCipher ->
                 activePrompt = null
                 try {
@@ -104,7 +107,7 @@ fun BiometricLockOverlay(
                 } catch (_: VaultBiometricInvalidatedException) {
                     scope.launch { sessionLock.markBiometricInvalidated() }
                 } catch (e: VaultDecryptionException) {
-                    errorMessage = e.message ?: "会话密钥解封失败"
+                    errorMessage = e.message ?: "解锁失败，请重试"
                 }
             },
             onError = { errorMessage = it },
@@ -129,35 +132,45 @@ fun BiometricLockOverlay(
                 .padding(24.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Card(
+            Surface(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    width = 0.6.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
                 ),
-                elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(24.dp),
+                        .padding(horizontal = 24.dp, vertical = 28.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     if (lockState == LockState.Locked) {
-                        Icon(
-                            imageVector = Icons.Rounded.Fingerprint,
-                            contentDescription = null,
-                            modifier = Modifier.size(64.dp),
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(68.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Fingerprint,
+                                contentDescription = null,
+                                modifier = Modifier.size(38.dp),
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
                         Text(
-                            text = "已开启硬件生物识别锁",
+                            text = "已锁定",
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.SemiBold,
                             textAlign = TextAlign.Center,
                         )
                         Text(
-                            text = "为保护智慧理工大与实验系统凭据，请使用强生物识别解锁当前会话。应用不支持弱识别或设备 PIN 回退。",
+                            text = "验证身份以继续使用",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -170,39 +183,44 @@ fun BiometricLockOverlay(
                                 textAlign = TextAlign.Center,
                             )
                         }
-                        Spacer(modifier = Modifier.height(4.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
                         Button(
                             onClick = ::launchStrongBiometricPrompt,
-                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp),
                         ) {
-                            Text("立即使用生物识别解锁")
+                            Text("使用生物识别解锁", fontWeight = FontWeight.SemiBold)
                         }
                     } else {
-                        Icon(
-                            imageVector = Icons.Rounded.WarningAmber,
-                            contentDescription = null,
-                            modifier = Modifier.size(64.dp),
-                            tint = MaterialTheme.colorScheme.error,
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(68.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.error.copy(alpha = 0.12f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WarningAmber,
+                                contentDescription = null,
+                                modifier = Modifier.size(36.dp),
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                        }
                         Text(
-                            text = "生物识别密钥已失效",
+                            text = "生物识别已变更",
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.SemiBold,
                             textAlign = TextAlign.Center,
                         )
                         Text(
-                            text = "检测到系统生物识别信息发生变更，Tier-2 硬件密钥已永久失效并清除。您的本地加密课表、成绩与考试记录完好无损，未被删除。",
+                            text = "本地课表与记录完好无损。重置后即可进入，如需联网同步请重新绑定账号。",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
                         )
-                        Text(
-                            text = "重置后可立即查看本地数据，如需联网同步请重新绑定智慧理工大与实验系统凭据。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
                         Button(
                             onClick = {
                                 scope.launch {
@@ -213,12 +231,16 @@ fun BiometricLockOverlay(
                                     onTier2Reset()
                                 }
                             },
-                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = Color.White,
                             ),
                         ) {
-                            Text("重置生物识别锁并进入")
+                            Text("重置并进入", fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }

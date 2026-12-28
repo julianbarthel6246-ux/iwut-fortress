@@ -44,12 +44,14 @@ fn check_lab_response(
 }
 
 async fn lab_request(
+    client: &reqwest::Client,
     req: reqwest::RequestBuilder,
     policy_failure: &TlsPolicyFailureSlot,
     label: &str,
     invalid_creds_on_reject: bool,
 ) -> Result<Value, IwutError> {
     let resp = send_whut_json(
+        client,
         req.header("X-Requested-With", "XMLHttpRequest"),
         policy_failure,
         label,
@@ -63,6 +65,7 @@ pub async fn fetch_lab_captcha(
     policy_failure: &TlsPolicyFailureSlot,
 ) -> Result<LabCaptcha, IwutError> {
     let data = lab_request(
+        client,
         client.get(format!("{LAB_API_BASE}/captcha")),
         policy_failure,
         "lab captcha",
@@ -84,6 +87,7 @@ pub async fn fetch_lab_courses(
     term_start_date: &str,
 ) -> Result<Vec<CourseItem>, IwutError> {
     let login_data = lab_request(
+        client,
         client.post(format!("{LAB_API_BASE}/login")).json(&json!({
             "type": "student",
             "student_number": creds.username,
@@ -108,6 +112,7 @@ pub async fn fetch_lab_courses(
     });
 
     let terms_data = lab_request(
+        client,
         client
             .post(format!("{LAB_API_BASE}/term_list"))
             .header("Authorization", auth_header.as_str())
@@ -127,6 +132,7 @@ pub async fn fetch_lab_courses(
         })?;
 
     let projects_data = lab_request(
+        client,
         client
             .post(format!("{LAB_API_BASE}/student/experimental_projects_list"))
             .header("Authorization", auth_header.as_str())

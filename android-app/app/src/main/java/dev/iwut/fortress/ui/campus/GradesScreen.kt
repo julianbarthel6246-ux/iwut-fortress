@@ -1,5 +1,6 @@
 package dev.iwut.fortress.ui.campus
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -7,6 +8,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -87,7 +89,11 @@ fun GradesScreen(
 
     val isSyncing = uiState.syncState is CampusSyncState.Loading
 
-    Column(modifier = modifier.fillMaxSize()) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+    ) {
         TopAppBar(
             navigationIcon = {
                 IconButton(onClick = onBack) {
@@ -113,7 +119,9 @@ fun GradesScreen(
         )
 
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .navigationBarsPadding(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -195,7 +203,7 @@ fun GradesScreen(
                                 text = if (uiState.profile == null) {
                                     "请先绑定本科智慧理工大账号，再点击右上角同步。"
                                 } else if (uiState.grades.isEmpty()) {
-                                    "点击同步按钮从学校教务系统直连获取成绩。"
+                                    "点击同步按钮获取最新成绩。"
                                 } else {
                                     "请尝试调整搜索关键词或学期筛选。"
                                 },

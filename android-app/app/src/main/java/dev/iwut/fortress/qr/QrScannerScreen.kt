@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -200,9 +201,9 @@ fun QrScannerScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text("离线二维码扫描", style = MaterialTheme.typography.headlineSmall)
+                Text("扫一扫", style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    "本应用使用本地 ZXing + CameraX 纯离线识别，不依赖 Google 服务，也不会上传任何图像。",
+                    "授予相机权限即可扫描课表或配色二维码，也可以从相册选择或粘贴链接。",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Button(onClick = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) }) {
@@ -218,7 +219,9 @@ fun QrScannerScreen(
             tonalElevation = 3.dp,
         ) {
             Column(
-                modifier = Modifier.padding(16.dp),
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 statusMessage?.let { msg ->

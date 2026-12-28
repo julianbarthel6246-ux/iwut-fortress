@@ -148,6 +148,7 @@ async fn get_optional_json(
     label: &str,
 ) -> Result<Option<Value>, IwutError> {
     match send_whut_json_keep_pin(
+        client,
         client.get(url).header("Accept", "application/json"),
         policy_failure,
         label,
@@ -181,6 +182,7 @@ pub async fn fetch_student_profile(
     .await?;
 
     let login_json = send_whut_json(
+        client,
         client.get(LOGIN_USER_URL).header("Accept", "application/json"),
         policy_failure,
         "talent getLoginUserNew",

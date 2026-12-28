@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,6 +34,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -48,6 +50,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -116,6 +119,7 @@ fun ToolsScreen(
     uiState: ToolsUiState,
     viewModel: ToolsViewModel,
     modifier: Modifier = Modifier,
+    onBack: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -200,11 +204,25 @@ fun ToolsScreen(
         }
     }
 
-    Column(modifier = modifier.fillMaxSize()) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+    ) {
         TopAppBar(
+            navigationIcon = {
+                if (onBack != null) {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "返回",
+                        )
+                    }
+                }
+            },
             title = {
                 Text(
-                    text = "工具与外观",
+                    text = "外观与工具",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -222,7 +240,9 @@ fun ToolsScreen(
         }
 
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .navigationBarsPadding(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -400,7 +420,7 @@ fun ToolsScreen(
 
                         SettingToggleRow(
                             title = "课前倒计时提醒",
-                            subtitle = "未来 14 天内本地定时唤醒（零后台联网）",
+                            subtitle = "提前提醒即将开始的课程",
                             checked = uiState.settings.courseReminderEnabled,
                             onCheckedChange = { enable ->
                                 if (enable && !uiState.notificationsGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -436,7 +456,7 @@ fun ToolsScreen(
 
                         SettingToggleRow(
                             title = "考试提醒",
-                            subtitle = "考前一天 22:00 与考前 1 小时提醒（UTC+8）",
+                            subtitle = "考前一天 22:00 与考前 1 小时自动提醒",
                             checked = uiState.settings.examReminderEnabled,
                             onCheckedChange = { enable ->
                                 if (enable && !uiState.notificationsGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -473,7 +493,7 @@ fun ToolsScreen(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "仅管理应用专属 AutomaticZenRule，不会篡改系统全局勿扰策略。",
+                            text = "上课时自动开启勿扰，下课自动恢复",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -537,14 +557,14 @@ fun ToolsScreen(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "默认写入独立本地日历（Asia/Shanghai 时区），可随时一键彻底清除。",
+                            text = "将课表写入系统日历，支持随时清除",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
 
                         CalendarOptionRow(
-                            title = "iWUT Fortress 本地日历",
-                            subtitle = "独立离线本地账户，避免云端同步泄露课表",
+                            title = "课表本地日历",
+                            subtitle = "保存在本机日历，随时可一键清除",
                             checked = CalendarSyncManager.LOCAL_CALENDAR_ID in uiState.selectedCalendarIds,
                             onToggle = {
                                 viewModel.toggleCalendarSelection(CalendarSyncManager.LOCAL_CALENDAR_ID)
@@ -858,7 +878,7 @@ private fun PaletteQrShareDialog(
             QrSharePreviewContent(
                 shareState = shareState,
                 contentDescription = "配色分享二维码",
-                clipboardLabel = "iWUT Fortress 配色分享",
+                clipboardLabel = "配色分享",
             )
         },
         confirmButton = {

@@ -72,10 +72,14 @@ fun SyncBottomSheet(
     var casInputError by remember { mutableStateOf<String?>(null) }
     var showCasInputs by remember(uiState.hasCasCredentials) { mutableStateOf(!uiState.hasCasCredentials) }
 
-    ModalBottomSheet(onDismissRequest = {
-        onClearSyncState()
-        onDismiss()
-    }) {
+    ModalBottomSheet(
+        onDismissRequest = {
+            onClearSyncState()
+            onDismiss()
+        },
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -84,7 +88,7 @@ fun SyncBottomSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("同步课表与实验教学", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Text("同步课表", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
 
             when (val sync = uiState.syncState) {
                 is SyncState.Loading -> {
@@ -141,14 +145,24 @@ fun SyncBottomSheet(
                     val profile = uiState.profile
                     if (profile != null) {
                         Text(
-                            text = "已绑定：${if (uiState.settings.hideStudentIdentity) "已隐藏身份" else "${profile.name} (${profile.studentId})"} · " +
-                                if (profile.academicSystem == "MASTER") "研究生系统" else "本科生教务系统",
+                            text = if (uiState.hasCasCredentials && !showCasInputs) {
+                                "已保存账号，点击下方按钮即可同步"
+                            } else {
+                                "当前账号：${if (uiState.settings.hideStudentIdentity) "已隐藏" else "${profile.name} (${profile.studentId})"} · " +
+                                    if (profile.academicSystem == "MASTER") "研究生" else "本科生"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else if (uiState.hasCasCredentials && !showCasInputs) {
+                        Text(
+                            text = "已保存账号，点击下方按钮即可同步",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     } else {
                         Text(
-                            text = "首次同步请填写智慧理工大统一认证账号，凭据将仅保存在本地硬件安全密钥库中。",
+                            text = "登录智慧理工大统一认证以同步课表",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -220,24 +234,24 @@ fun SyncBottomSheet(
                             }
                         },
                     ) {
-                        Text(if (uiState.hasCasCredentials && !showCasInputs) "立即同步教务课表" else "绑定并同步教务课表")
+                        Text("同步教务课表")
                     }
 
                     OutlinedButton(
                         modifier = Modifier.fillMaxWidth(),
                         onClick = onStartMobileAuth,
                     ) {
-                        Text("短信验证码登录（loginByMorE 备选）")
+                        Text("短信验证码登录")
                     }
 
                     HorizontalDivider()
 
-                    Text("实验教学系统（syjx）", style = MaterialTheme.typography.titleSmall)
+                    Text("实验教学课表", style = MaterialTheme.typography.titleSmall)
                     OutlinedButton(
                         modifier = Modifier.fillMaxWidth(),
                         onClick = onStartLabSync,
                     ) {
-                        Text("获取验证码并同步实验课表")
+                        Text("同步实验课表")
                     }
                 }
             }
@@ -255,7 +269,7 @@ private fun SmsChallengeSection(
     var smsCode by remember { mutableStateOf("") }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
-            text = "统一认证触发短信二次验证（#PM1）",
+            text = "短信安全验证",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
         )
@@ -316,7 +330,7 @@ private fun MobileAuthSection(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("短信验证码登录（loginByMorE）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text("短信验证码登录", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         state.error?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
@@ -449,7 +463,14 @@ private fun LabCaptchaSection(
     val captchaBitmap = remember(imageDataUri) { decodeDataUriBitmap(imageDataUri) }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("同步实验教学系统课表", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text("同步实验课表", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        if (!showCreds) {
+            Text(
+                text = "请输入图形验证码以同步实验课表",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         if (showCreds) {
             OutlinedTextField(
                 value = labUser,

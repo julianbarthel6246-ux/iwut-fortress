@@ -112,7 +112,7 @@ data class AppSettingsEntity(
     val strictTlsPinning: Boolean = true,
     val wallpaperUri: String? = null,
     val cardOpacity: Float = 0.85f,
-    val cardCornerRadiusDp: Float = 8f,
+    val cardCornerRadiusDp: Float = 10f,
     val wallpaperBlurDp: Float = 0f,
     val hideStudentIdentity: Boolean = false,
 ) {

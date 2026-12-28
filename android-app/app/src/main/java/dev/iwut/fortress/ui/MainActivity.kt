@@ -6,31 +6,31 @@ import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Build
-import androidx.compose.material.icons.rounded.CalendarMonth
-import androidx.compose.material.icons.rounded.School
-import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -40,17 +40,22 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.iwut.fortress.FortressApp
 import dev.iwut.fortress.data.CampusRepository
+import dev.iwut.fortress.data.CourseEntity
 import dev.iwut.fortress.dnd.CourseDndScheduler
 import dev.iwut.fortress.notification.CampusTime
 import dev.iwut.fortress.notification.ReminderScheduler
+import dev.iwut.fortress.qr.QrScannerScreen
 import dev.iwut.fortress.sandbox.IsolatedShareParserClient
 import dev.iwut.fortress.security.LockState
 import dev.iwut.fortress.ui.campus.CampusScreen
@@ -58,6 +63,13 @@ import dev.iwut.fortress.ui.campus.CampusViewModel
 import dev.iwut.fortress.ui.campus.ExamsScreen
 import dev.iwut.fortress.ui.campus.GradesScreen
 import dev.iwut.fortress.ui.campus.NotificationsScreen
+import dev.iwut.fortress.ui.components.FloatingNavBar
+import dev.iwut.fortress.ui.components.FortressTab
+import dev.iwut.fortress.ui.home.HomeScreen
+import dev.iwut.fortress.ui.schedule.CourseDetailBottomSheet
+import dev.iwut.fortress.ui.schedule.CourseQrShareSheet
+import dev.iwut.fortress.ui.schedule.CourseSlotCluster
+import dev.iwut.fortress.ui.schedule.ManualCourseEditorDialog
 import dev.iwut.fortress.ui.schedule.ScheduleScreen
 import dev.iwut.fortress.ui.schedule.ScheduleViewModel
 import dev.iwut.fortress.ui.security.BiometricLockOverlay
@@ -71,18 +83,12 @@ import dev.iwut.fortress.wlan.WlanLoginRunner
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
-private enum class FortressTab(val label: String, val icon: ImageVector) {
-    SCHEDULE("课表", Icons.Rounded.CalendarMonth),
-    CAMPUS("校园", Icons.Rounded.School),
-    TOOLS("工具", Icons.Rounded.Build),
-    SECURITY("安全", Icons.Rounded.Security),
-}
-
-private enum class CampusRoute {
-    HUB,
+private enum class SubRoute {
+    NONE,
     GRADES,
     EXAMS,
     NOTIFICATIONS,
+    TOOLS,
 }
 
 class MainActivity : FragmentActivity() {
@@ -156,8 +162,15 @@ private fun FortressRoot(
     onConsumeDeepLink: () -> Unit,
     onApplyFlagSecure: (Boolean) -> Unit,
 ) {
-    var selectedTab by remember { mutableIntStateOf(0) }
-    var campusRoute by remember { mutableStateOf(CampusRoute.HUB) }
+    var selectedTab by remember { mutableStateOf(FortressTab.HOME) }
+    var subRoute by remember { mutableStateOf(SubRoute.NONE) }
+    var showQrScanner by remember { mutableStateOf(false) }
+    var openSyncSignal by remember { mutableIntStateOf(0) }
+    var openWlanDialogSignal by remember { mutableIntStateOf(0) }
+    var homeDetailCluster by remember { mutableStateOf<CourseSlotCluster?>(null) }
+    var homeEditingCourse by remember { mutableStateOf<Pair<String?, List<CourseEntity>>?>(null) }
+    var homeSharingCourse by remember { mutableStateOf<Triple<String, String, List<CourseEntity>>?>(null) }
+
     var repository by remember { mutableStateOf<CampusRepository?>(null) }
     var repoGeneration by rememberSaveable { mutableIntStateOf(0) }
     var isWiping by remember { mutableStateOf(false) }
@@ -165,12 +178,27 @@ private fun FortressRoot(
     var initError by remember { mutableStateOf<String?>(null) }
     val lockState by app.sessionLock.lockState.collectAsState()
     val pendingDeepLink by pendingDeepLinkFlow.collectAsState()
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val view = LocalView.current
+    val useDarkStatusBarIcons = !isDark && !(
+        !isWiping &&
+            lockState == LockState.Unlocked &&
+            selectedTab == FortressTab.PROFILE &&
+            subRoute == SubRoute.NONE &&
+            !showQrScanner
+        )
+    SideEffect {
+        if (!view.isInEditMode) {
+            WindowInsetsControllerCompat(activity.window, view).isAppearanceLightStatusBars =
+                useDarkStatusBarIcons
+        }
+    }
 
     LaunchedEffect(repoGeneration, isWiping) {
         if (isWiping || repository != null || initError != null) return@LaunchedEffect
         runCatchingCancellable { app.getRepository() }
             .onSuccess { repository = it }
-            .onFailure { err -> initError = err.message ?: "安全存储初始化失败" }
+            .onFailure { err -> initError = err.message ?: "存储初始化失败" }
     }
 
     fun beginPanicWipe() {
@@ -179,7 +207,11 @@ private fun FortressRoot(
         initError = null
         showPostWipeNotice = false
         onApplyFlagSecure(true)
-        campusRoute = CampusRoute.HUB
+        subRoute = SubRoute.NONE
+        showQrScanner = false
+        homeDetailCluster = null
+        homeEditingCourse = null
+        homeSharingCourse = null
         repository = null
         activity.lifecycleScope.launch {
             // Clear all ViewModels (cancelling all Room Flow collectors) BEFORE closing/deleting SQLCipher DB.
@@ -188,17 +220,21 @@ private fun FortressRoot(
                 app.panicWipeManager.executeFullWipe()
             }.onSuccess {
                 showPostWipeNotice = true
-                selectedTab = FortressTab.SECURITY.ordinal
+                selectedTab = FortressTab.PROFILE
                 repoGeneration += 1
                 isWiping = false
             }.onFailure { err ->
-                initError = err.message ?: "销毁数据失败"
+                initError = err.message ?: "清除数据失败"
                 isWiping = false
             }
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+    ) {
         val loadedRepo = repository
         if (isWiping) {
             BackHandler(enabled = true) {}
@@ -215,7 +251,7 @@ private fun FortressRoot(
                 ) {
                     CircularProgressIndicator()
                     Text(
-                        text = "正在彻底销毁本地加密数据与硬件密钥…",
+                        text = "正在清除本地数据…",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -303,7 +339,8 @@ private fun FortressRoot(
                     onRefreshWidgets = { WidgetAlarmReceiver.refreshAllAndSchedule(app) },
                     onWipeCompleted = {
                         onApplyFlagSecure(true)
-                        campusRoute = CampusRoute.HUB
+                        subRoute = SubRoute.NONE
+                        showQrScanner = false
                         showPostWipeNotice = true
                         initError = null
                         repository = null
@@ -324,120 +361,241 @@ private fun FortressRoot(
             }
 
             LaunchedEffect(campusUiState.showGradesEntry) {
-                if (!campusUiState.showGradesEntry && campusRoute == CampusRoute.GRADES) {
-                    campusRoute = CampusRoute.HUB
+                if (!campusUiState.showGradesEntry && subRoute == SubRoute.GRADES) {
+                    subRoute = SubRoute.NONE
                 }
             }
 
             LaunchedEffect(pendingDeepLink, lockState) {
                 if (lockState != LockState.Unlocked) return@LaunchedEffect
                 val raw = pendingDeepLink ?: return@LaunchedEffect
-                selectedTab = FortressTab.SCHEDULE.ordinal
-                campusRoute = CampusRoute.HUB
+                selectedTab = FortressTab.SCHEDULE
+                subRoute = SubRoute.NONE
+                showQrScanner = false
                 onConsumeDeepLink()
                 scheduleViewModel.ingestShareText(raw)
             }
 
             if (lockState == LockState.Unlocked) {
-                val activeTab = FortressTab.entries[selectedTab]
-                val showBottomBar = !(activeTab == FortressTab.CAMPUS && campusRoute != CampusRoute.HUB)
-
-                BackHandler(enabled = activeTab == FortressTab.CAMPUS && campusRoute != CampusRoute.HUB) {
-                    campusRoute = CampusRoute.HUB
+                BackHandler(enabled = subRoute != SubRoute.NONE) {
+                    subRoute = SubRoute.NONE
                 }
 
-                Scaffold(
-                    contentWindowInsets = ScaffoldDefaults.contentWindowInsets.only(
-                        WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal,
-                    ),
-                    bottomBar = {
-                        if (showBottomBar) {
-                            NavigationBar {
-                                FortressTab.entries.forEachIndexed { index, tab ->
-                                    NavigationBarItem(
-                                        selected = selectedTab == index,
-                                        onClick = {
-                                            if (selectedTab == index && tab == FortressTab.CAMPUS) {
-                                                campusRoute = CampusRoute.HUB
-                                            }
-                                            selectedTab = index
-                                        },
-                                        icon = { Icon(tab.icon, contentDescription = tab.label) },
-                                        label = { Text(tab.label) },
+                Box(modifier = Modifier.fillMaxSize()) {
+                    // Main 4-tab content area with smooth directional spring slide + fade
+                    AnimatedContent(
+                        targetState = selectedTab,
+                        transitionSpec = {
+                            val forward = targetState.ordinal >= initialState.ordinal
+                            val slideSpec = spring<IntOffset>(dampingRatio = 0.86f, stiffness = 420f)
+                            (slideInHorizontally(animationSpec = slideSpec) { width ->
+                                if (forward) width / 12 else -width / 12
+                            } + fadeIn(tween(200))).togetherWith(
+                                slideOutHorizontally(animationSpec = slideSpec) { width ->
+                                    if (forward) -width / 12 else width / 12
+                                } + fadeOut(tween(150)),
+                            )
+                        },
+                        label = "mainTabTransition",
+                        modifier = Modifier.fillMaxSize(),
+                    ) { tab ->
+                        when (tab) {
+                            FortressTab.HOME -> HomeScreen(
+                                scheduleState = scheduleUiState,
+                                campusState = campusUiState,
+                                onOpenNotifications = { subRoute = SubRoute.NOTIFICATIONS },
+                                onOpenExams = { subRoute = SubRoute.EXAMS },
+                                onOpenSync = {
+                                    selectedTab = FortressTab.SCHEDULE
+                                    openSyncSignal += 1
+                                },
+                                onOpenScanner = { showQrScanner = true },
+                                onSelectCourse = { course ->
+                                    homeDetailCluster = CourseSlotCluster(
+                                        dayOfWeek = course.dayOfWeek,
+                                        sectionStart = course.sectionStart,
+                                        sectionEnd = course.sectionEnd,
+                                        courses = listOf(course),
                                     )
-                                }
-                            }
-                        }
-                    },
-                ) { innerPadding ->
-                    val screenModifier = Modifier
-                        .padding(innerPadding)
-                        .consumeWindowInsets(innerPadding)
-                    when (activeTab) {
-                        FortressTab.SCHEDULE -> ScheduleScreen(
-                            uiState = scheduleUiState,
-                            viewModel = scheduleViewModel,
-                            modifier = screenModifier,
-                        )
-                        FortressTab.CAMPUS -> when (campusRoute) {
-                            CampusRoute.HUB -> CampusScreen(
+                                },
+                                onOpenSchedule = { selectedTab = FortressTab.SCHEDULE },
+                            )
+
+                            FortressTab.SCHEDULE -> ScheduleScreen(
+                                uiState = scheduleUiState,
+                                viewModel = scheduleViewModel,
+                                onOpenScanner = { showQrScanner = true },
+                                onOpenAppearance = { subRoute = SubRoute.TOOLS },
+                                openSyncSignal = openSyncSignal,
+                                onConsumeOpenSyncSignal = { openSyncSignal = 0 },
+                            )
+
+                            FortressTab.FUNCTIONS -> CampusScreen(
                                 uiState = campusUiState,
-                                onToggleMaskIdentity = campusViewModel::toggleMaskIdentity,
                                 onConnectWlan = campusViewModel::connectWlan,
                                 onOpenWlanCredentials = {
-                                    campusRoute = CampusRoute.HUB
-                                    selectedTab = FortressTab.SECURITY.ordinal
+                                    selectedTab = FortressTab.PROFILE
+                                    openWlanDialogSignal += 1
+                                },
+                                onOpenBindAccount = {
+                                    selectedTab = FortressTab.SCHEDULE
+                                    openSyncSignal += 1
                                 },
                                 onOpenGrades = {
                                     if (campusUiState.showGradesEntry) {
-                                        campusRoute = CampusRoute.GRADES
+                                        subRoute = SubRoute.GRADES
                                     }
                                 },
-                                onOpenExams = { campusRoute = CampusRoute.EXAMS },
-                                onOpenNotifications = { campusRoute = CampusRoute.NOTIFICATIONS },
-                                modifier = screenModifier,
+                                onOpenExams = { subRoute = SubRoute.EXAMS },
+                                onOpenNotifications = { subRoute = SubRoute.NOTIFICATIONS },
+                                onOpenTools = { subRoute = SubRoute.TOOLS },
+                                onOpenScanner = { showQrScanner = true },
                             )
-                            CampusRoute.GRADES -> GradesScreen(
+
+                            FortressTab.PROFILE -> SecurityScreen(
+                                activity = activity,
+                                vault = app.vault,
+                                uiState = securityUiState,
+                                viewModel = securityViewModel,
+                                onToggleMaskIdentity = campusViewModel::toggleMaskIdentity,
+                                onConnectWlan = campusViewModel::connectWlan,
+                                onOpenTools = { subRoute = SubRoute.TOOLS },
+                                openWlanDialogSignal = openWlanDialogSignal,
+                                onConsumeOpenWlanSignal = { openWlanDialogSignal = 0 },
+                                onBeginPanicWipe = ::beginPanicWipe,
+                            )
+                        }
+                    }
+
+                    // Sub-screen overlay (Grades, Exams, Notifications, Tools)
+                    AnimatedContent(
+                        targetState = subRoute,
+                        transitionSpec = {
+                            if (targetState != SubRoute.NONE) {
+                                (slideInHorizontally(
+                                    animationSpec = spring(dampingRatio = 0.88f, stiffness = 400f),
+                                ) { it / 5 } + fadeIn(tween(180)))
+                                    .togetherWith(fadeOut(tween(120)))
+                            } else {
+                                fadeIn(tween(120)).togetherWith(
+                                    slideOutHorizontally(
+                                        animationSpec = spring(stiffness = 460f),
+                                    ) { it / 5 } + fadeOut(tween(150)),
+                                )
+                            }
+                        },
+                        label = "subRouteTransition",
+                        modifier = Modifier.fillMaxSize(),
+                    ) { activeSubRoute ->
+                        when (activeSubRoute) {
+                            SubRoute.NONE -> Unit
+                            SubRoute.GRADES -> GradesScreen(
                                 uiState = campusUiState,
-                                onBack = { campusRoute = CampusRoute.HUB },
+                                onBack = { subRoute = SubRoute.NONE },
                                 onSyncGrades = campusViewModel::syncGrades,
                                 onSubmitSmsCode = campusViewModel::submitSmsCode,
                                 onCancelSmsChallenge = campusViewModel::cancelSmsChallenge,
                                 onClearSyncState = campusViewModel::clearSyncState,
-                                modifier = screenModifier,
                             )
-                            CampusRoute.EXAMS -> ExamsScreen(
+                            SubRoute.EXAMS -> ExamsScreen(
                                 uiState = campusUiState,
-                                onBack = { campusRoute = CampusRoute.HUB },
+                                onBack = { subRoute = SubRoute.NONE },
                                 onSyncExams = campusViewModel::syncExams,
                                 onSubmitSmsCode = campusViewModel::submitSmsCode,
                                 onCancelSmsChallenge = campusViewModel::cancelSmsChallenge,
                                 onClearSyncState = campusViewModel::clearSyncState,
-                                modifier = screenModifier,
                             )
-                            CampusRoute.NOTIFICATIONS -> NotificationsScreen(
+                            SubRoute.NOTIFICATIONS -> NotificationsScreen(
                                 notifications = campusUiState.notifications,
-                                onBack = { campusRoute = CampusRoute.HUB },
+                                onBack = { subRoute = SubRoute.NONE },
                                 onMarkRead = campusViewModel::markNotificationRead,
                                 onMarkAllRead = campusViewModel::markAllNotificationsRead,
                                 onClearAll = campusViewModel::clearNotifications,
-                                modifier = screenModifier,
+                            )
+                            SubRoute.TOOLS -> ToolsScreen(
+                                uiState = toolsUiState,
+                                viewModel = toolsViewModel,
+                                onBack = { subRoute = SubRoute.NONE },
                             )
                         }
-                        FortressTab.TOOLS -> ToolsScreen(
-                            uiState = toolsUiState,
-                            viewModel = toolsViewModel,
-                            modifier = screenModifier,
-                        )
-                        FortressTab.SECURITY -> SecurityScreen(
-                            activity = activity,
-                            vault = app.vault,
-                            uiState = securityUiState,
-                            viewModel = securityViewModel,
-                            onBeginPanicWipe = ::beginPanicWipe,
-                            modifier = screenModifier,
+                    }
+
+                    // Floating Capsule Bottom Navigation Bar
+                    AnimatedVisibility(
+                        visible = subRoute == SubRoute.NONE && !showQrScanner,
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                        enter = slideInVertically(
+                            initialOffsetY = { it },
+                            animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f),
+                        ) + fadeIn(tween(180)),
+                        exit = slideOutVertically(
+                            targetOffsetY = { it },
+                            animationSpec = spring(stiffness = 460f),
+                        ) + fadeOut(tween(140)),
+                    ) {
+                        FloatingNavBar(
+                            selectedTab = selectedTab,
+                            onSelectTab = { tab -> selectedTab = tab },
                         )
                     }
+
+                    // Full-screen offline QR scanner overlay
+                    if (showQrScanner) {
+                        QrScannerScreen(
+                            onQrScanned = { rawText ->
+                                showQrScanner = false
+                                subRoute = SubRoute.NONE
+                                selectedTab = FortressTab.SCHEDULE
+                                scheduleViewModel.ingestShareText(rawText)
+                            },
+                            onClose = { showQrScanner = false },
+                        )
+                    }
+                }
+
+                // Course detail/edit/share sheets triggered from HomeScreen
+                homeDetailCluster?.let { cluster ->
+                    CourseDetailBottomSheet(
+                        cluster = cluster,
+                        allCourses = scheduleUiState.courses,
+                        selectedPalette = scheduleUiState.selectedPalette,
+                        onDismiss = { homeDetailCluster = null },
+                        onEditCourse = { name, slots ->
+                            homeEditingCourse = name to slots
+                        },
+                        onDeleteCourse = { name, source ->
+                            scheduleViewModel.deleteCourseByName(name, source)
+                        },
+                        onColorOverride = { name, hex ->
+                            scheduleViewModel.setCourseColorOverride(name, hex)
+                        },
+                        onShareCourse = { name, teacher, slots ->
+                            homeDetailCluster = null
+                            homeSharingCourse = Triple(name, teacher, slots)
+                        },
+                    )
+                }
+
+                homeEditingCourse?.let { (prevName, prevSlots) ->
+                    ManualCourseEditorDialog(
+                        initialCourseName = prevName,
+                        initialSlots = prevSlots,
+                        defaultWeek = scheduleUiState.selectedWeek,
+                        onDismiss = { homeEditingCourse = null },
+                        onSave = { previousName, slots ->
+                            homeEditingCourse = null
+                            scheduleViewModel.saveManualCourse(previousName, slots)
+                        },
+                    )
+                }
+
+                homeSharingCourse?.let { (name, teacher, slots) ->
+                    CourseQrShareSheet(
+                        courseName = name,
+                        teacher = teacher,
+                        slots = slots,
+                        onDismiss = { homeSharingCourse = null },
+                    )
                 }
             }
         }

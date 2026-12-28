@@ -230,7 +230,7 @@ class ScheduleViewModel(
                     repository.bindProfileFromVault()
                 }
                 currentAction = PendingSyncAction.SYNC_SCHEDULE
-                _uiState.update { it.copy(syncState = SyncState.Loading("正在直连同步课表…")) }
+                _uiState.update { it.copy(syncState = SyncState.Loading("正在同步课表…")) }
                 val result = repository.syncSchedule()
                 if (result.changeNotices.isNotEmpty()) {
                     onShowChanges(result.changeNotices)

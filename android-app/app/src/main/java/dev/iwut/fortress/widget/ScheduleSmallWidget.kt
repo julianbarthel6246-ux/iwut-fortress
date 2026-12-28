@@ -42,7 +42,7 @@ class ScheduleSmallWidget : GlanceAppWidget() {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = snapshot.week?.let { "第${it}周" } ?: "Fortress 课表",
+                        text = snapshot.week?.let { "第${it}周" } ?: "课表",
                         style = TextStyle(
                             color = GlanceTheme.colors.onSurfaceVariant,
                             fontSize = 11.sp,
@@ -65,7 +65,7 @@ class ScheduleSmallWidget : GlanceAppWidget() {
 
                         !snapshot.hasScheduleData -> {
                             Text(
-                                text = "打开应用以解锁硬件加密课表",
+                                text = "点击打开课表",
                                 style = TextStyle(
                                     color = GlanceTheme.colors.onSurface,
                                     fontSize = 13.sp,

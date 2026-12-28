@@ -24,12 +24,43 @@ data class OfficialPortal(
  * zero third-party domains).
  */
 object OfficialPortals {
-    const val SUBTITLE = "外部浏览器打开 · 严格限制 *.whut.edu.cn · App 内零 WebView"
+    const val SUBTITLE = "外部浏览器打开官方校园服务"
 
     private val HOST_REGEX = Regex("^[a-z0-9.-]+$")
     private val ALLOWED_SCHEMES = setOf("https", "http")
     private const val WHUT_ROOT_HOST = "whut.edu.cn"
     private const val MAX_SERVICE_DEPTH = 2
+
+    val CAMPUS_PORTALS: List<OfficialPortal> = listOf(
+        OfficialPortal(
+            id = "zhlgd",
+            title = "智慧理工大",
+            subtitle = "武汉理工大学统一信息门户",
+            url = "https://zhlgd.whut.edu.cn/",
+            campusNetworkOnly = false,
+        ),
+        OfficialPortal(
+            id = "jwxt",
+            title = "本科教务",
+            subtitle = "本科教学综合服务平台",
+            url = "https://jwxt.whut.edu.cn/",
+            campusNetworkOnly = false,
+        ),
+        OfficialPortal(
+            id = "yjsgl",
+            title = "研究生院",
+            subtitle = "研究生教育管理信息系统",
+            url = "https://yjsgl.whut.edu.cn/",
+            campusNetworkOnly = false,
+        ),
+        OfficialPortal(
+            id = "syjx",
+            title = "实验教学",
+            subtitle = "实验教学管理系统",
+            url = "https://syjx.whut.edu.cn/",
+            campusNetworkOnly = false,
+        ),
+    )
 
     val ALL: List<OfficialPortal> = listOf(
         OfficialPortal(
@@ -74,6 +105,9 @@ object OfficialPortals {
 
     fun isAllowedOfficialPortalUrl(rawUrl: String): Boolean =
         validateUriRecursive(rawUrl, depth = 0)
+
+    fun openPortal(context: Context, rawUrl: String): Boolean =
+        launchOfficialPortal(context, rawUrl)
 
     fun launchOfficialPortal(context: Context, rawUrl: String): Boolean {
         if (!isAllowedOfficialPortalUrl(rawUrl)) return false

@@ -8,7 +8,8 @@ use serde_json::Value;
 use crate::crypto::{encrypt_cas_rsa, SecretCredentials};
 use crate::models::{IwutError, MobileAccountOption};
 use crate::tls::{
-    ensure_allowed_whut_url, map_reqwest_error, send_whut_json, TlsPolicyFailureSlot,
+    ensure_allowed_whut_url, map_reqwest_error, resolve_and_upgrade_whut_redirect, send_whut_json,
+    send_whut_request, TlsPolicyFailureSlot,
 };
 
 pub const CAS_RSA_URL: &str = "https://zhlgd.whut.edu.cn/tpass/rsa?skipWechat=true";
@@ -142,12 +143,16 @@ pub(crate) fn is_wrong_password_html(html: &str) -> bool {
 }
 
 fn is_recoverable_root_404(url: &reqwest::Url, status: StatusCode, allow_root_404: bool) -> bool {
+    let path = url.path();
     allow_root_404
         && status == StatusCode::NOT_FOUND
         && url.scheme() == "https"
+        && url
+            .host_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case("talent.whut.edu.cn"))
         && url.username().is_empty()
         && url.password().is_none()
-        && url.path() == "/"
+        && (path == "/" || path.is_empty() || path == "/index.html")
         && url.query().is_none()
 }
 
@@ -178,7 +183,10 @@ fn result_flag(data: &Value) -> Option<bool> {
     }
 }
 
-pub(crate) fn parse_mobile_login_response(data: &Value) -> Result<MobileLoginOutcome, IwutError> {
+pub(crate) fn parse_mobile_login_response(
+    data: &Value,
+    policy_failure: &TlsPolicyFailureSlot,
+) -> Result<MobileLoginOutcome, IwutError> {
     let result = result_flag(data);
     if result == Some(true) {
         if let Some(list) = data.get("numberlist").and_then(Value::as_array) {
@@ -206,15 +214,19 @@ pub(crate) fn parse_mobile_login_response(data: &Value) -> Result<MobileLoginOut
         return Ok(MobileLoginOutcome::Rejected { detail });
     }
 
-    let redirect_url = data
+    let redirect_url = match data
         .get("redirectUrl")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    if let Some(ref url) = redirect_url {
-        ensure_allowed_whut_url(url)?;
-    }
+    {
+        Some(raw_url) => {
+            let base = reqwest::Url::parse(CAS_MOBILE_URL).expect("valid CAS_MOBILE_URL");
+            let upgraded = resolve_and_upgrade_whut_redirect(&base, raw_url, policy_failure)?;
+            Some(upgraded.into())
+        }
+        None => None,
+    };
 
     Ok(MobileLoginOutcome::Success { redirect_url })
 }
@@ -358,12 +370,8 @@ pub async fn cas_login_for_service_opts(
     let login_url = format!("{CAS_LOGIN_BASE}?service={encoded_service}");
 
     // 1. Load CAS login page; if TGT session is already valid, CAS redirects straight to service.
-    policy_failure.take();
-    let init_resp = client
-        .get(&login_url)
-        .send()
-        .await
-        .map_err(|e| map_reqwest_error(e, policy_failure, "CAS GET failed"))?;
+    let init_resp =
+        send_whut_request(client, client.get(&login_url), policy_failure, "CAS GET").await?;
     let init_status = init_resp.status();
     let init_url = init_resp.url().clone();
 
@@ -381,7 +389,8 @@ pub async fn cas_login_for_service_opts(
     let event_id = extract_hidden_input(&login_html, "_eventId").unwrap_or_else(|| "submit".into());
 
     // 2. Fetch ephemeral RSA public key from CAS.
-    let rsa_json = send_whut_json(client.post(CAS_RSA_URL), policy_failure, "CAS RSA").await?;
+    let rsa_json =
+        send_whut_json(client, client.post(CAS_RSA_URL), policy_failure, "CAS RSA").await?;
     let public_key = rsa_json["publicKey"]
         .as_str()
         .ok_or_else(|| IwutError::Parse {
@@ -393,10 +402,9 @@ pub async fn cas_login_for_service_opts(
     let pl = encrypt_cas_rsa(&creds.password, public_key)?;
 
     // 4. Submit encrypted login form and follow CAS ticket redirect into target WUT service.
-    policy_failure.take();
-    let resp = client
-        .post(&login_url)
-        .form(&[
+    let resp = send_whut_request(
+        client,
+        client.post(&login_url).form(&[
             ("rsa", ""),
             ("ul", ul.as_str()),
             ("pl", pl.as_str()),
@@ -405,10 +413,11 @@ pub async fn cas_login_for_service_opts(
             ("_eventId", event_id.as_str()),
             ("visitorId", visitor_id),
             ("ua", SYNTHETIC_UA_JSON),
-        ])
-        .send()
-        .await
-        .map_err(|e| map_reqwest_error(e, policy_failure, "CAS POST failed"))?;
+        ]),
+        policy_failure,
+        "CAS POST",
+    )
+    .await?;
 
     handle_cas_post_response(
         resp,
@@ -443,12 +452,19 @@ pub async fn cas_submit_sms_code(
 
     let effective_allow_404 = allow_root_404 || challenge.allow_root_404;
 
-    policy_failure.take();
-    let resp = match client.post(&challenge.login_url).form(&form).send().await {
+    let resp = match send_whut_request(
+        client,
+        client.post(&challenge.login_url).form(&form),
+        policy_failure,
+        "CAS SMS POST",
+    )
+    .await
+    {
         Ok(resp) => resp,
-        Err(e) => {
-            let err = map_reqwest_error(e, policy_failure, "CAS SMS POST failed");
-            *pending_sms = Some(challenge);
+        Err(err) => {
+            if matches!(err, IwutError::Network { .. }) {
+                *pending_sms = Some(challenge);
+            }
             return Err(err);
         }
     };
@@ -468,14 +484,14 @@ pub async fn cas_fetch_mobile_captcha(
     client: &reqwest::Client,
     policy_failure: &TlsPolicyFailureSlot,
 ) -> Result<Vec<u8>, IwutError> {
-    policy_failure.take();
-    let resp = client
-        .get(CAS_CODE_URL)
-        .send()
-        .await
-        .map_err(|e| map_reqwest_error(e, policy_failure, "CAS captcha GET failed"))?;
+    let resp = send_whut_request(
+        client,
+        client.get(CAS_CODE_URL),
+        policy_failure,
+        "CAS captcha GET",
+    )
+    .await?;
     let status = resp.status();
-    ensure_allowed_whut_url(resp.url().as_str())?;
     if !status.is_success() {
         return Err(IwutError::Network {
             detail: format!("CAS captcha returned HTTP {status}"),
@@ -496,6 +512,7 @@ pub async fn cas_send_mobile_sms(
 ) -> Result<(), IwutError> {
     let random = random_param();
     let data = send_whut_json(
+        client,
         client.post(CAS_MOBILE_URL).form(&[
             ("method", "sendMobileCode"),
             ("sendConfirm", captcha.trim()),
@@ -532,12 +549,13 @@ pub async fn cas_login_mobile(
     }
 
     let data = send_whut_json(
+        client,
         client.post(CAS_MOBILE_URL).form(&form),
         policy_failure,
         "CAS mobile login",
     )
     .await?;
-    match parse_mobile_login_response(&data)? {
+    match parse_mobile_login_response(&data, policy_failure)? {
         MobileLoginOutcome::AccountSelectionRequired { accounts } => {
             Err(IwutError::MobileAccountSelectionRequired { accounts })
         }
@@ -545,12 +563,13 @@ pub async fn cas_login_mobile(
         MobileLoginOutcome::Success {
             redirect_url: Some(redirect_url),
         } => {
-            policy_failure.take();
-            let follow_resp = client
-                .get(&redirect_url)
-                .send()
-                .await
-                .map_err(|e| map_reqwest_error(e, policy_failure, "CAS mobile redirect failed"))?;
+            let follow_resp = send_whut_request(
+                client,
+                client.get(&redirect_url),
+                policy_failure,
+                "CAS mobile redirect",
+            )
+            .await?;
             let follow_status = follow_resp.status();
             let follow_url = follow_resp.url().clone();
             validate_mobile_redirect_response(&follow_url, follow_status, allow_root_404)
@@ -796,6 +815,7 @@ mod tests {
 
     #[test]
     fn test_parse_mobile_login_response_handles_numberlist_error_and_redirect() {
+        let slot = TlsPolicyFailureSlot::default();
         let numberlist = json!({
             "result": "true",
             "numberlist": [
@@ -812,7 +832,7 @@ mod tests {
             ]
         });
         assert_eq!(
-            parse_mobile_login_response(&numberlist).expect("numberlist parse"),
+            parse_mobile_login_response(&numberlist, &slot).expect("numberlist parse"),
             MobileLoginOutcome::AccountSelectionRequired {
                 accounts: vec![
                     MobileAccountOption {
@@ -834,7 +854,7 @@ mod tests {
             "error": "动态验证码错误"
         });
         assert_eq!(
-            parse_mobile_login_response(&rejected).expect("rejected parse"),
+            parse_mobile_login_response(&rejected, &slot).expect("rejected parse"),
             MobileLoginOutcome::Rejected {
                 detail: Some("动态验证码错误".into()),
             }
@@ -846,9 +866,22 @@ mod tests {
             "redirectUrl": "https://talent.whut.edu.cn/?ticket=ST-123"
         });
         assert_eq!(
-            parse_mobile_login_response(&redirect_ok).expect("redirect parse"),
+            parse_mobile_login_response(&redirect_ok, &slot).expect("redirect parse"),
             MobileLoginOutcome::Success {
                 redirect_url: Some("https://talent.whut.edu.cn/?ticket=ST-123".into()),
+            }
+        );
+
+        let redirect_http_whut = json!({
+            "result": "true",
+            "numberlist": [],
+            "redirectUrl": "http://talent.whut.edu.cn/index.html"
+        });
+        assert_eq!(
+            parse_mobile_login_response(&redirect_http_whut, &slot)
+                .expect("http whut redirect should upgrade to https"),
+            MobileLoginOutcome::Success {
+                redirect_url: Some("https://talent.whut.edu.cn/index.html".into()),
             }
         );
 
@@ -857,8 +890,71 @@ mod tests {
             "redirectUrl": "https://evil.example.com/steal"
         });
         assert!(matches!(
-            parse_mobile_login_response(&redirect_evil),
+            parse_mobile_login_response(&redirect_evil, &slot),
             Err(IwutError::DisallowedHost { .. })
+        ));
+
+        let redirect_http_evil = json!({
+            "result": "true",
+            "redirectUrl": "http://evil.example.com/steal"
+        });
+        assert!(matches!(
+            parse_mobile_login_response(&redirect_http_evil, &slot),
+            Err(IwutError::DisallowedHost { .. })
+        ));
+    }
+
+    #[test]
+    fn test_is_recoverable_root_404_talent_index_html_and_boundaries() {
+        let talent_root = reqwest::Url::parse("https://talent.whut.edu.cn/").expect("url");
+        let talent_index =
+            reqwest::Url::parse("https://talent.whut.edu.cn/index.html").expect("url");
+        let talent_other =
+            reqwest::Url::parse("https://talent.whut.edu.cn/other.html").expect("url");
+        let talent_query =
+            reqwest::Url::parse("https://talent.whut.edu.cn/index.html?ticket=ST-1").expect("url");
+        let jwxt_index = reqwest::Url::parse("https://jwxt.whut.edu.cn/index.html").expect("url");
+        let jwxt_root = reqwest::Url::parse("https://jwxt.whut.edu.cn/").expect("url");
+
+        assert!(is_recoverable_root_404(
+            &talent_root,
+            StatusCode::NOT_FOUND,
+            true
+        ));
+        assert!(is_recoverable_root_404(
+            &talent_index,
+            StatusCode::NOT_FOUND,
+            true
+        ));
+        assert!(!is_recoverable_root_404(
+            &talent_index,
+            StatusCode::NOT_FOUND,
+            false
+        ));
+        assert!(!is_recoverable_root_404(
+            &talent_index,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            true
+        ));
+        assert!(!is_recoverable_root_404(
+            &talent_other,
+            StatusCode::NOT_FOUND,
+            true
+        ));
+        assert!(!is_recoverable_root_404(
+            &talent_query,
+            StatusCode::NOT_FOUND,
+            true
+        ));
+        assert!(!is_recoverable_root_404(
+            &jwxt_index,
+            StatusCode::NOT_FOUND,
+            true
+        ));
+        assert!(!is_recoverable_root_404(
+            &jwxt_root,
+            StatusCode::NOT_FOUND,
+            true
         ));
     }
 }

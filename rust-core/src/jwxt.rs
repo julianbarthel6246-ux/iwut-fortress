@@ -9,9 +9,7 @@ use crate::crypto::SecretCredentials;
 use crate::models::{CourseItem, ExamItem, GradeItem, IwutError, TermSchedule};
 use crate::share::URI_COMPONENT_ENCODE_SET;
 use crate::time::{is_valid_ymd, parse_hhmm_minutes, MAX_SECTION, MAX_WEEK};
-use crate::tls::{
-    ensure_allowed_whut_url, map_reqwest_error, send_whut_json, TlsPolicyFailureSlot,
-};
+use crate::tls::{send_whut_json, send_whut_request, TlsPolicyFailureSlot};
 
 const BACHELOR_HOME_SERVICE: &str =
     "https://jwxt.whut.edu.cn/jwapp/sys/homeapp/index.do?forceCas=1";
@@ -292,6 +290,7 @@ async fn fetch_current_user(
     policy_failure: &TlsPolicyFailureSlot,
 ) -> Result<(String, String), IwutError> {
     let user_json = send_whut_json(
+        client,
         client.get(CURRENT_USER_URL).header("Fetch-Api", "true"),
         policy_failure,
         "currentUser.do",
@@ -317,14 +316,15 @@ async fn fetch_bachelor_home_user(
     )
     .await?;
 
-    policy_failure.take();
-    let role_resp = client
-        .post(CHANGE_ROLE_URL)
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .send()
-        .await
-        .map_err(|e| map_reqwest_error(e, policy_failure, "changeAppRole.do"))?;
-    ensure_allowed_whut_url(role_resp.url().as_str())?;
+    let role_resp = send_whut_request(
+        client,
+        client
+            .post(CHANGE_ROLE_URL)
+            .header("Content-Type", "application/x-www-form-urlencoded"),
+        policy_failure,
+        "changeAppRole.do",
+    )
+    .await?;
     if !role_resp.status().is_success() {
         return Err(IwutError::Network {
             detail: format!("changeAppRole.do returned HTTP {}", role_resp.status()),
@@ -373,6 +373,7 @@ pub async fn fetch_bachelor_schedule(
     verify_expected_student_id(&student_id, expected_student_id)?;
 
     let kcb_json = send_whut_json(
+        client,
         client
             .post(COURSE_LIST_URL)
             .header("X-Requested-With", "XMLHttpRequest")
@@ -410,6 +411,7 @@ async fn fetch_term_start_date(
     let xn = format!("{}-{}", parts[0], parts[1]);
     let xq = parts[2];
     match send_whut_json(
+        client,
         client
             .post(TERM_START_URL)
             .header("X-Requested-With", "XMLHttpRequest")
@@ -463,6 +465,7 @@ pub async fn fetch_bachelor_grades(
     while page_number <= max_pages {
         let page_str = page_number.to_string();
         let mut json = send_whut_json(
+            client,
             client
                 .post(GRADE_LIST_URL)
                 .header("X-Requested-With", "XMLHttpRequest")
@@ -564,6 +567,7 @@ pub async fn fetch_bachelor_exams(
     .await?;
 
     let json = send_whut_json(
+        client,
         client
             .post(EXAM_LIST_URL)
             .header("X-Requested-With", "XMLHttpRequest")
