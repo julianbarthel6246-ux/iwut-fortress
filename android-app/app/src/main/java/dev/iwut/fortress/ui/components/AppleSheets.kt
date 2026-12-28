@@ -96,10 +96,7 @@ fun FortressBottomSheet(
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         contentReveal.animateTo(
             targetValue = 1f,
-            animationSpec = spring(
-                dampingRatio = 0.80f,
-                stiffness = 380f,
-            ),
+            animationSpec = tween(durationMillis = 320, easing = CupertinoEasing),
         )
     }
 

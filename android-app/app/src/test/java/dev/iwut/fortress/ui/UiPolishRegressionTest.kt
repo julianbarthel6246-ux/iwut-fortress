@@ -83,7 +83,7 @@ class UiPolishRegressionTest {
     }
 
     @Test
-    fun defaultPalette_isTenHarmonizedHexColorsWithWhiteInkAtDefaultOpacity() {
+    fun defaultPalette_isTenHarmonizedHexColorsWithDarkInkAtDefaultOpacity() {
         val defaultPalette = BuiltinPalettes.ALL.first { it.name == BuiltinPalettes.DEFAULT_NAME }
         val tokens = parsePaletteColorsJson(defaultPalette.colorsJson)
         assertEquals("Default palette should contain 10 harmonized hues", 10, tokens.size)
@@ -94,16 +94,24 @@ class UiPolishRegressionTest {
             val color = parsePaletteColor(token)
             assertNotNull("Failed to parse default palette color: $token", color)
             assertEquals(
-                "Expected crisp white text on $token (0.85f) in light mode",
-                Color.White,
+                "Expected crisp dark ink on bright pastel $token (0.85f) in light mode",
+                darkInk,
                 resolveBlendedTextColor(color!!, lightBackdrop, opacity = 0.85f),
             )
             assertEquals(
-                "Expected crisp white text on $token (0.85f) in dark mode",
-                Color.White,
+                "Expected crisp dark ink on bright pastel $token (0.85f) in dark mode",
+                darkInk,
                 resolveBlendedTextColor(color, darkBackdrop, opacity = 0.85f),
             )
         }
+    }
+
+    @Test
+    fun formatCompactRoom_stripsLeadingAtAndWhitespace() {
+        assertEquals("鉴二-301", formatCompactRoom("@鉴二-301"))
+        assertEquals("博学北 204", formatCompactRoom("  博学北 204  "))
+        assertEquals("东院 102", formatCompactRoom(" @东院 102 "))
+        assertEquals("", formatCompactRoom("   "))
     }
 
     @Test

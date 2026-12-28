@@ -67,7 +67,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -104,6 +103,7 @@ import dev.iwut.fortress.qr.QrCodec
 import dev.iwut.fortress.security.PanicWipeManager
 import dev.iwut.fortress.ui.components.AppleConfirmSheet
 import dev.iwut.fortress.ui.components.AppleSubScreenScaffold
+import dev.iwut.fortress.ui.components.AppleSwitch
 import dev.iwut.fortress.ui.components.FortressBottomSheet
 import dev.iwut.fortress.ui.components.MenuDivider
 import dev.iwut.fortress.ui.components.MenuGroup
@@ -129,10 +129,10 @@ import kotlin.math.roundToInt
 private val REMINDER_LEAD_OPTIONS = listOf(5, 10, 15, 20, 30)
 
 internal val CURATED_PALETTE_SWATCHES = listOf(
-    "#3474D4", "#1F8267", "#C24F36", "#6254C9", "#BC4372", "#207A9E",
-    "#AE6516", "#3E7E42", "#874CAC", "#405CBA", "#007AFF", "#34C759",
-    "#FF9500", "#FF3B30", "#AF52DE", "#5856D6", "#0EA5E9", "#14B8A6",
-    "#EC4899", "#F59E0B", "#60A5FA", "#4ADE80", "#F472B6", "#64748B",
+    "#76BDFF", "#54D6B0", "#FFA088", "#BCB0FF", "#FFA1C4", "#57CCE8",
+    "#FFBE63", "#7FD47B", "#DAA3FA", "#9CBDFF", "#3474D4", "#1F8267",
+    "#C24F36", "#6254C9", "#BC4372", "#207A9E", "#AE6516", "#3E7E42",
+    "#007AFF", "#34C759", "#FF9500", "#FF3B30", "#AF52DE", "#64748B",
 )
 
 // =====================================================================
@@ -345,7 +345,7 @@ fun AppearanceScreen(
                         iconBg = Color(0xFFFF9500),
                         label = "显示午间与傍晚节次",
                         trailing = {
-                            Switch(
+                            AppleSwitch(
                                 checked = uiState.settings.showMiddaySections,
                                 onCheckedChange = viewModel::setShowMiddaySections,
                             )
@@ -561,7 +561,7 @@ fun RemindersScreen(
                         iconBg = Color(0xFF007AFF),
                         label = "课前提醒",
                         trailing = {
-                            Switch(
+                            AppleSwitch(
                                 checked = uiState.settings.courseReminderEnabled,
                                 onCheckedChange = { enable ->
                                     if (enable && !uiState.notificationsGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -588,7 +588,7 @@ fun RemindersScreen(
                         iconBg = Color(0xFFFF9500),
                         label = "考试提醒",
                         trailing = {
-                            Switch(
+                            AppleSwitch(
                                 checked = uiState.settings.examReminderEnabled,
                                 onCheckedChange = { enable ->
                                     if (enable && !uiState.notificationsGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -614,7 +614,7 @@ fun RemindersScreen(
                         iconBg = Color(0xFF5856D6),
                         label = "上课时自动勿扰",
                         trailing = {
-                            Switch(
+                            AppleSwitch(
                                 checked = uiState.settings.courseDndEnabled,
                                 onCheckedChange = viewModel::setCourseDndEnabled,
                             )
@@ -878,7 +878,7 @@ fun CalendarAndWidgetScreen(
                         label = "小组件隐藏课程详情",
                         subtitle = "在桌面上隐藏课程名与教室",
                         trailing = {
-                            Switch(
+                            AppleSwitch(
                                 checked = uiState.settings.widgetPrivacyMask,
                                 onCheckedChange = viewModel::setWidgetPrivacyMask,
                             )
@@ -1172,7 +1172,7 @@ private fun VisualCreatePaletteSheet(
 ) {
     var name by remember { mutableStateOf("") }
     val selectedColors = remember {
-        mutableStateListOf("#3474D4", "#1F8267", "#C24F36", "#6254C9")
+        mutableStateListOf("#76BDFF", "#54D6B0", "#FFA088", "#BCB0FF")
     }
     var localError by remember { mutableStateOf<String?>(null) }
 

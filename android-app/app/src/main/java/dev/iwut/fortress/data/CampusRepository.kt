@@ -179,7 +179,7 @@ class CampusRepository(
         val existingDefault = dao.getPalette(BuiltinPalettes.DEFAULT_NAME)
         if (existingDefault != null &&
             existingDefault.isBuiltin &&
-            existingDefault.colorsJson == BuiltinPalettes.LEGACY_DEFAULT_COLORS_JSON
+            existingDefault.colorsJson in BuiltinPalettes.MIGRATABLE_DEFAULT_COLORS_JSON
         ) {
             dao.upsertPalette(existingDefault.copy(colorsJson = BuiltinPalettes.DEFAULT_COLORS_JSON))
         }

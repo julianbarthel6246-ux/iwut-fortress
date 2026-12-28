@@ -3,6 +3,7 @@ package dev.iwut.fortress.ui.components
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -19,6 +20,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -70,12 +72,19 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+
+/**
+ * Exact iOS UINavigationController / UIAlertController easing curve (from compose-cupertino).
+ */
+val CupertinoEasing: CubicBezierEasing = CubicBezierEasing(0.2833f, 0.99f, 0.31833f, 0.99f)
+const val CUPERTINO_NAV_DURATION_MS: Int = 380
 
 val FLOATING_NAV_BAR_CLEARANCE = 96.dp
 
@@ -493,7 +502,7 @@ fun MenuItem(
         Box(
             modifier = Modifier
                 .size(30.dp)
-                .clip(SquircleShape(8.dp))
+                .clip(SquircleShape(7.dp))
                 .background(iconBg),
             contentAlignment = Alignment.Center,
         ) {
@@ -552,5 +561,79 @@ fun MenuItem(
                 modifier = Modifier.size(19.dp),
             )
         }
+    }
+}
+
+/**
+ * Native iOS-style switch inspired by `alexzhirkevich/compose-cupertino`.
+ * Features a 51×31 pill track, stretching thumb on press, crisp spring slide, and subtle haptics.
+ */
+@Composable
+fun AppleSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val haptic = LocalHapticFeedback.current
+
+    val trackColor by animateColorAsState(
+        targetValue = when {
+            checked -> if (isDark) Color(0xFF30D158) else Color(0xFF34C759)
+            else -> if (isDark) Color(0xFF39393D) else Color(0xFFE5E5EA)
+        },
+        animationSpec = tween(durationMillis = 180),
+        label = "appleSwitchTrack",
+    )
+    val thumbWidth by animateDpAsState(
+        targetValue = if (isPressed && enabled) 32.dp else 27.dp,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 500f),
+        label = "appleSwitchThumbW",
+    )
+    val travelDistance = 51.dp - 4.dp - thumbWidth
+    val thumbOffsetX by animateDpAsState(
+        targetValue = if (checked) travelDistance else 0.dp,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 500f),
+        label = "appleSwitchThumbX",
+    )
+
+    Box(
+        modifier = modifier
+            .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
+            .width(51.dp)
+            .height(31.dp)
+            .clip(CircleShape)
+            .background(trackColor)
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                interactionSource = interactionSource,
+                indication = null,
+                onValueChange = { next ->
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onCheckedChange(next)
+                },
+            )
+            .padding(2.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(x = thumbOffsetX.roundToPx(), y = 0) }
+                .width(thumbWidth)
+                .height(27.dp)
+                .shadow(
+                    elevation = 2.dp,
+                    shape = CircleShape,
+                    ambientColor = Color.Black.copy(alpha = 0.22f),
+                    spotColor = Color.Black.copy(alpha = 0.22f),
+                )
+                .clip(CircleShape)
+                .background(Color.White),
+        )
     }
 }

@@ -9,7 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -20,11 +20,19 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -39,14 +47,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
@@ -69,6 +83,8 @@ import dev.iwut.fortress.ui.campus.CampusViewModel
 import dev.iwut.fortress.ui.campus.ExamsScreen
 import dev.iwut.fortress.ui.campus.GradesScreen
 import dev.iwut.fortress.ui.campus.NotificationsScreen
+import dev.iwut.fortress.ui.components.CUPERTINO_NAV_DURATION_MS
+import dev.iwut.fortress.ui.components.CupertinoEasing
 import dev.iwut.fortress.ui.components.FloatingNavBar
 import dev.iwut.fortress.ui.components.FortressTab
 import dev.iwut.fortress.ui.home.HomeScreen
@@ -200,6 +216,9 @@ private fun FortressRoot(
 ) {
     var selectedTab by remember { mutableStateOf(FortressTab.HOME) }
     var subRoute by remember { mutableStateOf(SubRoute.NONE) }
+    var displayedSubRoute by remember { mutableStateOf(SubRoute.NONE) }
+    val subRouteProgress = remember { Animatable(0f) }
+    val subRouteDominant by remember { derivedStateOf { subRouteProgress.value > 0.5f } }
     var showQrScanner by remember { mutableStateOf(false) }
     var openSyncSignal by remember { mutableIntStateOf(0) }
     var openWlanDialogSignal by remember { mutableIntStateOf(0) }
@@ -220,7 +239,7 @@ private fun FortressRoot(
     val onDarkProfileHero = !isWiping &&
         lockState == LockState.Unlocked &&
         selectedTab == FortressTab.PROFILE &&
-        subRoute == SubRoute.NONE &&
+        !subRouteDominant &&
         !showQrScanner &&
         profileHeroAtTop
     val useDarkStatusBarIcons = !isDark && !showQrScanner && !onDarkProfileHero
@@ -239,6 +258,14 @@ private fun FortressRoot(
         runCatchingCancellable { app.getRepository() }
             .onSuccess { repository = it }
             .onFailure { err -> initError = err.message ?: "存储初始化失败" }
+    }
+
+    // Hoisted outside lock/wipe branches so mid-swipe lock or panic wipe always resets sub-route state.
+    LaunchedEffect(isWiping, lockState) {
+        if (isWiping || lockState != LockState.Unlocked) {
+            subRouteProgress.snapTo(0f)
+            displayedSubRoute = SubRoute.NONE
+        }
     }
 
     fun beginPanicWipe() {
@@ -421,223 +448,324 @@ private fun FortressRoot(
                     subRoute = SubRoute.NONE
                 }
 
-                val subRouteProgress by animateFloatAsState(
-                    targetValue = if (subRoute != SubRoute.NONE) 1f else 0f,
-                    animationSpec = spring(dampingRatio = 0.88f, stiffness = 400f),
-                    label = "subRouteParallax",
-                )
-                val showSubRouteScrim by remember {
-                    derivedStateOf { subRouteProgress > 0.001f }
-                }
+                val navScope = rememberCoroutineScope()
+                val haptic = LocalHapticFeedback.current
                 val density = LocalDensity.current
-                val parallaxShiftPx = with(density) { 24.dp.toPx() }
+                val edgeShadowWidth = 18.dp
+                val edgeShadowWidthPx = with(density) { edgeShadowWidth.toPx() }
+                val showSubRouteScrim by remember {
+                    derivedStateOf { subRouteProgress.value > 0.001f }
+                }
+                val showEdgeShadow by remember {
+                    derivedStateOf {
+                        displayedSubRoute != SubRoute.NONE &&
+                            subRouteProgress.value > 0.001f &&
+                            subRouteProgress.value < 0.999f
+                    }
+                }
 
-                Box(modifier = Modifier.fillMaxSize()) {
-                    // Main 4-tab content area with smooth directional spring slide + fade & GPU parallax under pushed SubRoute
-                    AnimatedContent(
-                        targetState = selectedTab,
-                        transitionSpec = {
-                            val forward = targetState.ordinal >= initialState.ordinal
-                            val slideSpec = spring<IntOffset>(dampingRatio = 0.86f, stiffness = 420f)
-                            (slideInHorizontally(animationSpec = slideSpec) { width ->
-                                if (forward) width / 12 else -width / 12
-                            } + fadeIn(tween(200))).togetherWith(
-                                slideOutHorizontally(animationSpec = slideSpec) { width ->
-                                    if (forward) -width / 12 else width / 12
-                                } + fadeOut(tween(150)),
-                            )
-                        },
-                        label = "mainTabTransition",
+                LaunchedEffect(subRoute) {
+                    if (subRoute != SubRoute.NONE) {
+                        displayedSubRoute = subRoute
+                        subRouteProgress.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(
+                                durationMillis = CUPERTINO_NAV_DURATION_MS,
+                                easing = CupertinoEasing,
+                            ),
+                        )
+                    } else if (displayedSubRoute != SubRoute.NONE) {
+                        subRouteProgress.animateTo(
+                            targetValue = 0f,
+                            animationSpec = tween(
+                                durationMillis = 340,
+                                easing = CupertinoEasing,
+                            ),
+                        )
+                        displayedSubRoute = SubRoute.NONE
+                    }
+                }
+
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val containerWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+
+                    // Layer 1: Root 4-tab content + FloatingNavBar move together with pure GPU parallax (zero scale shrink)
+                    Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                val p = subRouteProgress
-                                val s = 1f - 0.035f * p
-                                scaleX = s
-                                scaleY = s
-                                translationX = -parallaxShiftPx * p
+                                translationX = -0.26f * size.width * subRouteProgress.value
                             },
-                    ) { tab ->
-                        when (tab) {
-                            FortressTab.HOME -> HomeScreen(
-                                scheduleState = scheduleUiState,
-                                campusState = campusUiState,
-                                onOpenNotifications = { subRoute = SubRoute.NOTIFICATIONS },
-                                onOpenExams = { subRoute = SubRoute.EXAMS },
-                                onOpenSync = {
-                                    selectedTab = FortressTab.SCHEDULE
-                                    openSyncSignal += 1
-                                },
-                                onOpenScanner = { showQrScanner = true },
-                                onSelectCourse = { course ->
-                                    homeDetailCluster = CourseSlotCluster(
-                                        dayOfWeek = course.dayOfWeek,
-                                        sectionStart = course.sectionStart,
-                                        sectionEnd = course.sectionEnd,
-                                        courses = listOf(course),
-                                    )
-                                },
-                                onOpenSchedule = { selectedTab = FortressTab.SCHEDULE },
-                            )
+                    ) {
+                        AnimatedContent(
+                            targetState = selectedTab,
+                            transitionSpec = {
+                                val forward = targetState.ordinal >= initialState.ordinal
+                                val slideSpec = tween<IntOffset>(
+                                    durationMillis = 260,
+                                    easing = CupertinoEasing,
+                                )
+                                (slideInHorizontally(animationSpec = slideSpec) { width ->
+                                    if (forward) width / 16 else -width / 16
+                                } + fadeIn(tween(180))).togetherWith(
+                                    slideOutHorizontally(animationSpec = slideSpec) { width ->
+                                        if (forward) -width / 16 else width / 16
+                                    } + fadeOut(tween(130)),
+                                )
+                            },
+                            label = "mainTabTransition",
+                            modifier = Modifier.fillMaxSize(),
+                        ) { tab ->
+                            when (tab) {
+                                FortressTab.HOME -> HomeScreen(
+                                    scheduleState = scheduleUiState,
+                                    campusState = campusUiState,
+                                    onOpenNotifications = { subRoute = SubRoute.NOTIFICATIONS },
+                                    onOpenExams = { subRoute = SubRoute.EXAMS },
+                                    onOpenSync = {
+                                        selectedTab = FortressTab.SCHEDULE
+                                        openSyncSignal += 1
+                                    },
+                                    onOpenScanner = { showQrScanner = true },
+                                    onSelectCourse = { course ->
+                                        homeDetailCluster = CourseSlotCluster(
+                                            dayOfWeek = course.dayOfWeek,
+                                            sectionStart = course.sectionStart,
+                                            sectionEnd = course.sectionEnd,
+                                            courses = listOf(course),
+                                        )
+                                    },
+                                    onOpenSchedule = { selectedTab = FortressTab.SCHEDULE },
+                                )
 
-                            FortressTab.SCHEDULE -> ScheduleScreen(
-                                uiState = scheduleUiState,
-                                viewModel = scheduleViewModel,
-                                onOpenScanner = { showQrScanner = true },
-                                onOpenAppearance = { subRoute = SubRoute.APPEARANCE },
-                                openSyncSignal = openSyncSignal,
-                                onConsumeOpenSyncSignal = { openSyncSignal = 0 },
-                            )
+                                FortressTab.SCHEDULE -> ScheduleScreen(
+                                    uiState = scheduleUiState,
+                                    viewModel = scheduleViewModel,
+                                    onOpenScanner = { showQrScanner = true },
+                                    onOpenAppearance = { subRoute = SubRoute.APPEARANCE },
+                                    openSyncSignal = openSyncSignal,
+                                    onConsumeOpenSyncSignal = { openSyncSignal = 0 },
+                                )
 
-                            FortressTab.FUNCTIONS -> CampusScreen(
-                                uiState = campusUiState,
-                                onConnectWlan = campusViewModel::connectWlan,
-                                onOpenWlanCredentials = {
-                                    selectedTab = FortressTab.PROFILE
-                                    openWlanDialogSignal += 1
-                                },
-                                onOpenBindAccount = {
-                                    selectedTab = FortressTab.SCHEDULE
-                                    openSyncSignal += 1
-                                },
-                                onOpenGrades = {
-                                    if (campusUiState.showGradesEntry) {
-                                        subRoute = SubRoute.GRADES
-                                    }
-                                },
-                                onOpenExams = { subRoute = SubRoute.EXAMS },
-                                onOpenNotifications = { subRoute = SubRoute.NOTIFICATIONS },
-                                onOpenAppearance = { subRoute = SubRoute.APPEARANCE },
-                                onOpenReminders = { subRoute = SubRoute.REMINDERS },
-                                onOpenCalendarWidget = { subRoute = SubRoute.CALENDAR_WIDGET },
-                                onOpenScanner = { showQrScanner = true },
-                            )
+                                FortressTab.FUNCTIONS -> CampusScreen(
+                                    uiState = campusUiState,
+                                    onConnectWlan = campusViewModel::connectWlan,
+                                    onOpenWlanCredentials = {
+                                        selectedTab = FortressTab.PROFILE
+                                        openWlanDialogSignal += 1
+                                    },
+                                    onOpenBindAccount = {
+                                        selectedTab = FortressTab.SCHEDULE
+                                        openSyncSignal += 1
+                                    },
+                                    onOpenGrades = {
+                                        if (campusUiState.showGradesEntry) {
+                                            subRoute = SubRoute.GRADES
+                                        }
+                                    },
+                                    onOpenExams = { subRoute = SubRoute.EXAMS },
+                                    onOpenNotifications = { subRoute = SubRoute.NOTIFICATIONS },
+                                    onOpenAppearance = { subRoute = SubRoute.APPEARANCE },
+                                    onOpenReminders = { subRoute = SubRoute.REMINDERS },
+                                    onOpenCalendarWidget = { subRoute = SubRoute.CALENDAR_WIDGET },
+                                    onOpenScanner = { showQrScanner = true },
+                                )
 
-                            FortressTab.PROFILE -> SecurityScreen(
-                                activity = activity,
-                                vault = app.vault,
-                                uiState = securityUiState,
-                                viewModel = securityViewModel,
-                                onToggleMaskIdentity = campusViewModel::toggleMaskIdentity,
-                                onConnectWlan = campusViewModel::connectWlan,
-                                onOpenAppearance = { subRoute = SubRoute.APPEARANCE },
-                                onOpenReminders = { subRoute = SubRoute.REMINDERS },
-                                onOpenCalendarWidget = { subRoute = SubRoute.CALENDAR_WIDGET },
-                                openWlanDialogSignal = openWlanDialogSignal,
-                                onConsumeOpenWlanSignal = { openWlanDialogSignal = 0 },
-                                onHeroVisibilityChanged = { profileHeroAtTop = it },
-                                onBeginPanicWipe = ::beginPanicWipe,
-                            )
+                                FortressTab.PROFILE -> SecurityScreen(
+                                    activity = activity,
+                                    vault = app.vault,
+                                    uiState = securityUiState,
+                                    viewModel = securityViewModel,
+                                    onToggleMaskIdentity = campusViewModel::toggleMaskIdentity,
+                                    onConnectWlan = campusViewModel::connectWlan,
+                                    onOpenAppearance = { subRoute = SubRoute.APPEARANCE },
+                                    onOpenReminders = { subRoute = SubRoute.REMINDERS },
+                                    onOpenCalendarWidget = { subRoute = SubRoute.CALENDAR_WIDGET },
+                                    openWlanDialogSignal = openWlanDialogSignal,
+                                    onConsumeOpenWlanSignal = { openWlanDialogSignal = 0 },
+                                    onHeroVisibilityChanged = { profileHeroAtTop = it },
+                                    onBeginPanicWipe = ::beginPanicWipe,
+                                )
+                            }
                         }
+
+                        // Floating Capsule Bottom Navigation Bar glides smoothly WITH root tabs underneath pushed sub-screens
+                        FloatingNavBar(
+                            selectedTab = selectedTab,
+                            onSelectTab = { tab -> selectedTab = tab },
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        )
                     }
 
-                    // Soft depth scrim while a sub-route is pushed over main tabs
+                    // Layer 2: Soft GPU depth scrim over root tabs while a sub-route is pushed (blocks mid-swipe taps)
                     if (showSubRouteScrim) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .graphicsLayer { alpha = subRouteProgress }
-                                .background(Color.Black.copy(alpha = 0.14f)),
+                                .graphicsLayer { alpha = subRouteProgress.value * 0.16f }
+                                .background(Color.Black)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = {},
+                                ),
                         )
                     }
 
-                    // Sub-screen overlay (Grades, Exams, Notifications, Tools) with full-width iOS push/pop spring
-                    AnimatedContent(
-                        targetState = subRoute,
-                        transitionSpec = {
-                            if (targetState != SubRoute.NONE) {
-                                (slideInHorizontally(
-                                    animationSpec = spring(dampingRatio = 0.88f, stiffness = 400f),
-                                ) { it } + fadeIn(tween(180)))
-                                    .togetherWith(
-                                        slideOutHorizontally(
-                                            animationSpec = spring(dampingRatio = 0.90f, stiffness = 440f),
-                                        ) { -it / 4 } + fadeOut(tween(120)),
-                                    )
-                            } else {
-                                fadeIn(tween(120)).togetherWith(
-                                    slideOutHorizontally(
-                                        animationSpec = spring(dampingRatio = 0.90f, stiffness = 440f),
-                                    ) { it } + fadeOut(tween(150)),
+                    // Layer 3: Opaque pushed sub-route with left-edge shadow & interactive iOS swipe-back
+                    val activeSubRoute = displayedSubRoute
+                    if (activeSubRoute != SubRoute.NONE) {
+                        if (showEdgeShadow) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .width(edgeShadowWidth)
+                                    .graphicsLayer {
+                                        translationX =
+                                            (1f - subRouteProgress.value) * containerWidthPx - edgeShadowWidthPx
+                                    }
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(
+                                                Color.Transparent,
+                                                Color.Black.copy(alpha = 0.14f),
+                                            ),
+                                        ),
+                                    ),
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    translationX = (1f - subRouteProgress.value) * size.width
+                                },
+                        ) {
+                            when (activeSubRoute) {
+                                SubRoute.NONE -> Unit
+                                SubRoute.GRADES -> GradesScreen(
+                                    uiState = campusUiState,
+                                    onBack = { subRoute = SubRoute.NONE },
+                                    onSyncGrades = campusViewModel::syncGrades,
+                                    onSubmitSmsCode = campusViewModel::submitSmsCode,
+                                    onCancelSmsChallenge = campusViewModel::cancelSmsChallenge,
+                                    onClearSyncState = campusViewModel::clearSyncState,
+                                )
+                                SubRoute.EXAMS -> ExamsScreen(
+                                    uiState = campusUiState,
+                                    onBack = { subRoute = SubRoute.NONE },
+                                    onSyncExams = campusViewModel::syncExams,
+                                    onSubmitSmsCode = campusViewModel::submitSmsCode,
+                                    onCancelSmsChallenge = campusViewModel::cancelSmsChallenge,
+                                    onClearSyncState = campusViewModel::clearSyncState,
+                                )
+                                SubRoute.NOTIFICATIONS -> NotificationsScreen(
+                                    notifications = campusUiState.notifications,
+                                    onBack = { subRoute = SubRoute.NONE },
+                                    onMarkRead = campusViewModel::markNotificationRead,
+                                    onMarkAllRead = campusViewModel::markAllNotificationsRead,
+                                    onClearAll = campusViewModel::clearNotifications,
+                                )
+                                SubRoute.APPEARANCE -> AppearanceScreen(
+                                    uiState = toolsUiState,
+                                    viewModel = toolsViewModel,
+                                    onBack = { subRoute = SubRoute.NONE },
+                                )
+                                SubRoute.REMINDERS -> RemindersScreen(
+                                    uiState = toolsUiState,
+                                    viewModel = toolsViewModel,
+                                    onBack = { subRoute = SubRoute.NONE },
+                                )
+                                SubRoute.CALENDAR_WIDGET -> CalendarAndWidgetScreen(
+                                    uiState = toolsUiState,
+                                    viewModel = toolsViewModel,
+                                    onBack = { subRoute = SubRoute.NONE },
                                 )
                             }
-                        },
-                        label = "subRouteTransition",
-                        modifier = Modifier.fillMaxSize(),
-                    ) { activeSubRoute ->
-                        when (activeSubRoute) {
-                            SubRoute.NONE -> Unit
-                            SubRoute.GRADES -> GradesScreen(
-                                uiState = campusUiState,
-                                onBack = { subRoute = SubRoute.NONE },
-                                onSyncGrades = campusViewModel::syncGrades,
-                                onSubmitSmsCode = campusViewModel::submitSmsCode,
-                                onCancelSmsChallenge = campusViewModel::cancelSmsChallenge,
-                                onClearSyncState = campusViewModel::clearSyncState,
-                            )
-                            SubRoute.EXAMS -> ExamsScreen(
-                                uiState = campusUiState,
-                                onBack = { subRoute = SubRoute.NONE },
-                                onSyncExams = campusViewModel::syncExams,
-                                onSubmitSmsCode = campusViewModel::submitSmsCode,
-                                onCancelSmsChallenge = campusViewModel::cancelSmsChallenge,
-                                onClearSyncState = campusViewModel::clearSyncState,
-                            )
-                            SubRoute.NOTIFICATIONS -> NotificationsScreen(
-                                notifications = campusUiState.notifications,
-                                onBack = { subRoute = SubRoute.NONE },
-                                onMarkRead = campusViewModel::markNotificationRead,
-                                onMarkAllRead = campusViewModel::markAllNotificationsRead,
-                                onClearAll = campusViewModel::clearNotifications,
-                            )
-                            SubRoute.APPEARANCE -> AppearanceScreen(
-                                uiState = toolsUiState,
-                                viewModel = toolsViewModel,
-                                onBack = { subRoute = SubRoute.NONE },
-                            )
-                            SubRoute.REMINDERS -> RemindersScreen(
-                                uiState = toolsUiState,
-                                viewModel = toolsViewModel,
-                                onBack = { subRoute = SubRoute.NONE },
-                            )
-                            SubRoute.CALENDAR_WIDGET -> CalendarAndWidgetScreen(
-                                uiState = toolsUiState,
-                                viewModel = toolsViewModel,
-                                onBack = { subRoute = SubRoute.NONE },
+
+                            // Interactive 20dp left-edge swipe-back strip BELOW the 52dp top bar (never blocks back button taps)
+                            val flickVelocityPxPerSec = with(density) { 550.dp.toPx() }
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterStart)
+                                    .fillMaxHeight()
+                                    .statusBarsPadding()
+                                    .padding(top = 52.dp)
+                                    .width(20.dp)
+                                    .pointerInput(activeSubRoute, containerWidthPx) {
+                                        var dragTotal = 0f
+                                        val velocityTracker = VelocityTracker()
+                                        detectHorizontalDragGestures(
+                                            onDragStart = {
+                                                dragTotal = 0f
+                                                velocityTracker.resetTracking()
+                                            },
+                                            onHorizontalDrag = { change, dragAmount ->
+                                                change.consume()
+                                                velocityTracker.addPosition(
+                                                    change.uptimeMillis,
+                                                    change.position,
+                                                )
+                                                dragTotal = (dragTotal + dragAmount).coerceAtLeast(0f)
+                                                val targetProgress =
+                                                    (1f - dragTotal / containerWidthPx).coerceIn(0f, 1f)
+                                                navScope.launch {
+                                                    subRouteProgress.snapTo(targetProgress)
+                                                }
+                                            },
+                                            onDragCancel = {
+                                                dragTotal = 0f
+                                                velocityTracker.resetTracking()
+                                                navScope.launch {
+                                                    subRouteProgress.animateTo(
+                                                        targetValue = 1f,
+                                                        animationSpec = spring(
+                                                            dampingRatio = 0.86f,
+                                                            stiffness = 460f,
+                                                        ),
+                                                    )
+                                                }
+                                            },
+                                            onDragEnd = {
+                                                val vx = velocityTracker.calculateVelocity().x
+                                                val shouldPop =
+                                                    dragTotal > containerWidthPx * 0.30f ||
+                                                        vx > flickVelocityPxPerSec
+                                                dragTotal = 0f
+                                                velocityTracker.resetTracking()
+                                                if (shouldPop) {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    subRoute = SubRoute.NONE
+                                                } else {
+                                                    navScope.launch {
+                                                        subRouteProgress.animateTo(
+                                                            targetValue = 1f,
+                                                            animationSpec = spring(
+                                                                dampingRatio = 0.86f,
+                                                                stiffness = 460f,
+                                                            ),
+                                                        )
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    },
                             )
                         }
                     }
 
-                    // Floating Capsule Bottom Navigation Bar
-                    AnimatedVisibility(
-                        visible = subRoute == SubRoute.NONE && !showQrScanner,
-                        modifier = Modifier.align(Alignment.BottomCenter),
-                        enter = slideInVertically(
-                            initialOffsetY = { it },
-                            animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f),
-                        ) + fadeIn(tween(180)),
-                        exit = slideOutVertically(
-                            targetOffsetY = { it },
-                            animationSpec = spring(stiffness = 460f),
-                        ) + fadeOut(tween(140)),
-                    ) {
-                        FloatingNavBar(
-                            selectedTab = selectedTab,
-                            onSelectTab = { tab -> selectedTab = tab },
-                        )
-                    }
-
-                    // Full-screen offline QR scanner overlay with smooth vertical spring reveal
+                    // Full-screen offline QR scanner overlay with smooth vertical reveal
                     AnimatedVisibility(
                         visible = showQrScanner,
                         enter = slideInVertically(
                             initialOffsetY = { it / 6 },
-                            animationSpec = spring(dampingRatio = 0.84f, stiffness = 400f),
-                        ) + fadeIn(tween(200)),
+                            animationSpec = tween(durationMillis = 280, easing = CupertinoEasing),
+                        ) + fadeIn(tween(180)),
                         exit = slideOutVertically(
                             targetOffsetY = { it / 6 },
-                            animationSpec = spring(stiffness = 460f),
-                        ) + fadeOut(tween(160)),
+                            animationSpec = tween(durationMillis = 220, easing = CupertinoEasing),
+                        ) + fadeOut(tween(150)),
                     ) {
                         QrScannerScreen(
                             onQrScanned = { rawText ->

@@ -33,9 +33,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
@@ -68,7 +70,13 @@ import dev.iwut.fortress.ui.schedule.visibleSections
 import kotlin.math.roundToInt
 
 private val TIME_AXIS_WIDTH = 34.dp
-private val ROW_HEIGHT = 66.dp
+private val ROW_HEIGHT = 68.dp
+
+/**
+ * Strips leading `@` and surrounding whitespace so classroom labels stay concise inside schedule cells.
+ */
+internal fun formatCompactRoom(raw: String): String =
+    raw.trim().removePrefix("@").trim()
 
 /**
  * Gives weekday columns full width (`1.0f`) and gently compresses empty weekend columns (`0.68f`)
@@ -485,17 +493,15 @@ private fun CourseClusterCard(
     val primary = cluster.courses.first()
     val bg = resolveCourseColor(primary.name, palette, opacity)
     val textColor = resolveBlendedTextColor(background = bg, backdrop = backdrop)
+    val accentStripColor = lerp(bg.copy(alpha = 1f), Color.Black, if (isDark) 0.14f else 0.22f)
+    val compactRoom = formatCompactRoom(primary.room)
     val extraCount = cluster.courses.size - 1
     val isLab = primary.source == CourseSource.LAB
     val isCompact = rowSpan <= 1
     val isTall = rowSpan >= 3
     val cardShape = SquircleShape(cornerRadius)
     val hasBottomBadges = isLab || extraCount > 0
-    val showTeacher = primary.teacher.isNotBlank() && when {
-        isTall -> true
-        rowSpan == 2 -> !hasBottomBadges && primary.name.length <= 8
-        else -> false
-    }
+    val showTeacher = isTall && primary.teacher.isNotBlank()
 
     Box(
         modifier = Modifier
@@ -504,21 +510,34 @@ private fun CourseClusterCard(
             .bounceClickable(scaleDown = 0.955f, haptic = true, onClick = onClick)
             .clip(cardShape)
             .background(bg)
+            .drawBehind {
+                val stripWidth = 3.dp.toPx()
+                drawRect(
+                    color = accentStripColor,
+                    topLeft = Offset.Zero,
+                    size = androidx.compose.ui.geometry.Size(stripWidth, size.height),
+                )
+            }
             .border(
                 width = 0.5.dp,
-                color = Color.White.copy(alpha = if (isDark) 0.14f else 0.24f),
+                color = Color.White.copy(alpha = if (isDark) 0.14f else 0.28f),
                 shape = cardShape,
             )
             .padding(
-                horizontal = if (isCompact) 3.dp else 3.5.dp,
-                vertical = if (isCompact) 2.5.dp else 4.dp,
+                start = 6.dp,
+                end = 3.5.dp,
+                top = if (isCompact) 2.5.dp else 4.dp,
+                bottom = if (isCompact) 2.5.dp else 4.dp,
             ),
     ) {
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(if (isCompact) 1.dp else 2.dp)) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Flexible top block: course title (+ teacher on tall cards) never crowds out classroom
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                verticalArrangement = Arrangement.spacedBy(if (isCompact) 1.dp else 2.dp),
+            ) {
                 Text(
                     text = primary.name,
                     color = textColor,
@@ -531,43 +550,25 @@ private fun CourseClusterCard(
                         lineHeight = when {
                             isCompact -> 11.5.sp
                             isTall -> 13.5.sp
-                            else -> 13.sp
+                            else -> 12.8.sp
                         },
                         fontWeight = FontWeight.SemiBold,
                         platformStyle = PlatformTextStyle(includeFontPadding = false),
                     ),
                     maxLines = when {
-                        isCompact -> 2
-                        isTall -> 5
-                        else -> 4
+                        isCompact -> 1
+                        isTall -> 4
+                        else -> 3
                     },
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (primary.room.isNotBlank() && (!isCompact || !hasBottomBadges)) {
-                    Text(
-                        text = "@${primary.room}",
-                        color = textColor.copy(alpha = 0.90f),
-                        style = TextStyle(
-                            fontSize = if (isCompact) 8.5.sp else 9.5.sp,
-                            lineHeight = when {
-                                isCompact -> 10.sp
-                                isTall -> 12.sp
-                                else -> 11.5.sp
-                            },
-                            fontWeight = FontWeight.Medium,
-                            platformStyle = PlatformTextStyle(includeFontPadding = false),
-                        ),
-                        maxLines = if (isCompact) 1 else 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
                 if (showTeacher) {
                     Text(
                         text = primary.teacher,
-                        color = textColor.copy(alpha = if (isTall) 0.84f else 0.80f),
+                        color = textColor.copy(alpha = 0.75f),
                         style = TextStyle(
-                            fontSize = if (isTall) 9.sp else 8.5.sp,
-                            lineHeight = if (isTall) 11.sp else 10.sp,
+                            fontSize = 8.5.sp,
+                            lineHeight = 10.5.sp,
                             platformStyle = PlatformTextStyle(includeFontPadding = false),
                         ),
                         maxLines = 1,
@@ -576,55 +577,65 @@ private fun CourseClusterCard(
                 }
             }
 
+            // Pinned bottom block: classroom is ALWAYS visible even on long titles or 1-section cells
+            if (compactRoom.isNotEmpty()) {
+                Text(
+                    text = compactRoom,
+                    color = textColor.copy(alpha = 0.88f),
+                    style = TextStyle(
+                        fontSize = if (isCompact) 8.5.sp else 9.5.sp,
+                        lineHeight = if (isCompact) 10.sp else 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                    ),
+                    maxLines = if (isCompact) 1 else 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             if (hasBottomBadges) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = if (isCompact) 1.5.dp else 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (isLab) {
-                        Surface(
-                            color = Color.Black.copy(alpha = 0.26f),
-                            shape = SquircleShape(4.dp),
-                        ) {
-                            Text(
-                                text = "实验",
-                                color = Color.White,
-                                style = TextStyle(
-                                    fontSize = 8.sp,
-                                    lineHeight = 9.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                ),
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.5.dp),
-                            )
-                        }
+                        CourseCompactBadge(label = "实验", color = Color.Black.copy(alpha = 0.50f))
                     }
                     if (extraCount > 0) {
-                        Surface(
-                            color = Color(0xFFFF3B30),
-                            shape = SquircleShape(4.dp),
-                        ) {
-                            Text(
-                                text = "+$extraCount",
-                                color = Color.White,
-                                style = TextStyle(
-                                    fontSize = 8.sp,
-                                    lineHeight = 9.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                ),
-                                textAlign = TextAlign.Center,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.5.dp),
-                            )
-                        }
+                        CourseCompactBadge(label = "+$extraCount", color = Color(0xFFFF3B30), bold = true)
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CourseCompactBadge(
+    label: String,
+    color: Color,
+    bold: Boolean = false,
+) {
+    Surface(
+        color = color,
+        shape = SquircleShape(4.dp),
+    ) {
+        Text(
+            text = label,
+            color = Color.White,
+            style = TextStyle(
+                fontSize = 7.5.sp,
+                lineHeight = 9.sp,
+                fontWeight = if (bold) FontWeight.Bold else FontWeight.Medium,
+                platformStyle = PlatformTextStyle(includeFontPadding = false),
+            ),
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp),
+        )
     }
 }

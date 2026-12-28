@@ -50,7 +50,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -85,6 +84,7 @@ import dev.iwut.fortress.data.UserProfileEntity
 import dev.iwut.fortress.security.StrongBoxVault
 import dev.iwut.fortress.security.withEncodedCredentials
 import dev.iwut.fortress.ui.components.AppleConfirmSheet
+import dev.iwut.fortress.ui.components.AppleSwitch
 import dev.iwut.fortress.ui.components.FLOATING_NAV_BAR_CLEARANCE
 import dev.iwut.fortress.ui.components.FortressBottomSheet
 import dev.iwut.fortress.ui.components.MenuDivider
@@ -327,7 +327,7 @@ fun SecurityScreen(
                         label = "应用锁",
                         enabled = uiState.biometricLockEnabled || biometricSupported,
                         trailing = {
-                            Switch(
+                            AppleSwitch(
                                 checked = uiState.biometricLockEnabled,
                                 enabled = uiState.biometricLockEnabled || biometricSupported,
                                 onCheckedChange = { enable ->
@@ -346,7 +346,7 @@ fun SecurityScreen(
                         iconBg = Color(0xFF0EA5E9),
                         label = "防截屏保护",
                         trailing = {
-                            Switch(
+                            AppleSwitch(
                                 checked = uiState.settings.flagSecureEnabled,
                                 onCheckedChange = viewModel::setFlagSecureEnabled,
                             )
@@ -358,7 +358,7 @@ fun SecurityScreen(
                         iconBg = Color(0xFF10B981),
                         label = "校内安全校验",
                         trailing = {
-                            Switch(
+                            AppleSwitch(
                                 checked = uiState.settings.strictTlsPinning,
                                 onCheckedChange = viewModel::setStrictTlsPinning,
                             )

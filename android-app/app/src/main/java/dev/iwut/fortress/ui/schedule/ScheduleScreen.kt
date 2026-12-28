@@ -15,6 +15,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -44,6 +46,7 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -61,6 +64,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -76,10 +80,6 @@ import dev.iwut.fortress.ui.ScheduleGrid
 import dev.iwut.fortress.ui.components.AppleExpandableChevron
 import dev.iwut.fortress.ui.components.FLOATING_NAV_BAR_CLEARANCE
 import dev.iwut.fortress.ui.components.FloatingTopToast
-import dev.iwut.fortress.ui.components.FortressBottomSheet
-import dev.iwut.fortress.ui.components.MenuDivider
-import dev.iwut.fortress.ui.components.MenuGroup
-import dev.iwut.fortress.ui.components.MenuItem
 import dev.iwut.fortress.ui.components.SquircleShape
 import dev.iwut.fortress.ui.components.bounceClickable
 import dev.iwut.fortress.ui.components.decodeSampledBitmap
@@ -106,7 +106,7 @@ fun ScheduleScreen(
         pageCount = { CampusTime.MAX_WEEK },
     )
 
-    var showMenuSheet by remember { mutableStateOf(false) }
+    var showMenuPopover by remember { mutableStateOf(false) }
     var showWeekPicker by remember { mutableStateOf(false) }
     var showSyncSheet by remember { mutableStateOf(false) }
     var fabExpanded by remember { mutableStateOf(false) }
@@ -114,6 +114,9 @@ fun ScheduleScreen(
     var editingCourse by remember { mutableStateOf<Pair<String?, List<CourseEntity>>?>(null) }
     var sharingCourse by remember { mutableStateOf<Triple<String, String, List<CourseEntity>>?>(null) }
 
+    BackHandler(enabled = showMenuPopover) {
+        showMenuPopover = false
+    }
     BackHandler(enabled = fabExpanded) {
         fabExpanded = false
     }
@@ -202,18 +205,42 @@ fun ScheduleScreen(
                     modifier = Modifier.widthIn(min = 56.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
+                    val menuIconScale by animateFloatAsState(
+                        targetValue = if (showMenuPopover) 0.90f else 1f,
+                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 460f),
+                        label = "menuTriggerScale",
+                    )
                     Box(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(CircleShape)
-                            .bounceClickable(scaleDown = 0.88f) { showMenuSheet = true },
+                            .background(
+                                if (showMenuPopover) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.20f else 0.10f)
+                                } else {
+                                    Color.Transparent
+                                },
+                            )
+                            .bounceClickable(scaleDown = 0.88f) {
+                                fabExpanded = false
+                                showMenuPopover = !showMenuPopover
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Menu,
                             contentDescription = "课表菜单",
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(22.dp),
+                            tint = if (showMenuPopover) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            modifier = Modifier
+                                .size(22.dp)
+                                .graphicsLayer {
+                                    scaleX = menuIconScale
+                                    scaleY = menuIconScale
+                                },
                         )
                     }
                 }
@@ -407,7 +434,10 @@ fun ScheduleScreen(
         ExpandableScheduleFab(
             expanded = fabExpanded,
             isDark = isDark,
-            onToggle = { fabExpanded = !fabExpanded },
+            onToggle = {
+                showMenuPopover = false
+                fabExpanded = !fabExpanded
+            },
             onSyncAcademic = {
                 fabExpanded = false
                 openAcademicSync()
@@ -429,70 +459,61 @@ fun ScheduleScreen(
                 .navigationBarsPadding()
                 .padding(end = 20.dp, bottom = FLOATING_NAV_BAR_CLEARANCE + 8.dp),
         )
-    }
 
-    if (showMenuSheet) {
-        FortressBottomSheet(
-            title = "课表操作",
-            onDismiss = { showMenuSheet = false },
-            containerColor = MaterialTheme.colorScheme.background,
+        // Subtle scrim + simplified top-left anchored popover menu
+        AnimatedVisibility(
+            visible = showMenuPopover,
+            enter = fadeIn(tween(140)),
+            exit = fadeOut(tween(110)),
         ) {
-            MenuGroup {
-                MenuItem(
-                    icon = Icons.Rounded.Sync,
-                    iconBg = Color(0xFF34C759),
-                    label = "同步教务课表",
-                    subtitle = "更新本学期课程安排",
-                    onClick = {
-                        showMenuSheet = false
-                        openAcademicSync()
-                    },
-                )
-                MenuDivider()
-                MenuItem(
-                    icon = Icons.Rounded.Science,
-                    iconBg = Color(0xFFAF52DE),
-                    label = "同步实验课表",
-                    subtitle = "导入实验教学课程",
-                    onClick = {
-                        showMenuSheet = false
-                        openLabSync()
-                    },
-                )
-                MenuDivider()
-                MenuItem(
-                    icon = Icons.Rounded.Add,
-                    iconBg = Color(0xFF007AFF),
-                    label = "添加课程",
-                    subtitle = "手动创建课程时段",
-                    onClick = {
-                        showMenuSheet = false
-                        editingCourse = null to emptyList()
-                    },
-                )
-                MenuDivider()
-                MenuItem(
-                    icon = Icons.Rounded.QrCodeScanner,
-                    iconBg = Color(0xFFFF9500),
-                    label = "扫码导入",
-                    subtitle = "识别课程或配色二维码",
-                    onClick = {
-                        showMenuSheet = false
-                        onOpenScanner()
-                    },
-                )
-                MenuDivider()
-                MenuItem(
-                    icon = Icons.Rounded.Palette,
-                    iconBg = Color(0xFF5856D6),
-                    label = "外观与配色",
-                    subtitle = "调整主题色、壁纸与样式",
-                    onClick = {
-                        showMenuSheet = false
-                        onOpenAppearance()
-                    },
-                )
-            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = if (isDark) 0.28f else 0.10f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { showMenuPopover = false },
+                    ),
+            )
+        }
+
+        AnimatedVisibility(
+            visible = showMenuPopover,
+            enter = scaleIn(
+                initialScale = 0.78f,
+                transformOrigin = TransformOrigin(0.10f, 0f),
+                animationSpec = spring(dampingRatio = 0.74f, stiffness = 500f),
+            ) + fadeIn(tween(130)),
+            exit = scaleOut(
+                targetScale = 0.84f,
+                transformOrigin = TransformOrigin(0.10f, 0f),
+                animationSpec = tween(110),
+            ) + fadeOut(tween(100)),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .statusBarsPadding()
+                .padding(top = 54.dp, start = 16.dp),
+        ) {
+            ScheduleTopLeftPopover(
+                isDark = isDark,
+                onSyncAcademic = {
+                    showMenuPopover = false
+                    openAcademicSync()
+                },
+                onSyncLab = {
+                    showMenuPopover = false
+                    openLabSync()
+                },
+                onScanImport = {
+                    showMenuPopover = false
+                    onOpenScanner()
+                },
+                onOpenAppearance = {
+                    showMenuPopover = false
+                    onOpenAppearance()
+                },
+            )
         }
     }
 
@@ -567,6 +588,90 @@ fun ScheduleScreen(
             onConfirm = viewModel::confirmShareImport,
             onDismiss = viewModel::dismissShareImport,
         )
+    }
+}
+
+private data class PopoverMenuItemData(
+    val label: String,
+    val icon: ImageVector,
+    val color: Color,
+    val onClick: () -> Unit,
+)
+
+@Composable
+private fun ScheduleTopLeftPopover(
+    isDark: Boolean,
+    onSyncAcademic: () -> Unit,
+    onSyncLab: () -> Unit,
+    onScanImport: () -> Unit,
+    onOpenAppearance: () -> Unit,
+) {
+    val items = listOf(
+        PopoverMenuItemData("同步教务课表", Icons.Rounded.Sync, Color(0xFF34C759), onSyncAcademic),
+        PopoverMenuItemData("同步实验课表", Icons.Rounded.Science, Color(0xFFAF52DE), onSyncLab),
+        PopoverMenuItemData("扫码导入", Icons.Rounded.QrCodeScanner, Color(0xFFFF9500), onScanImport),
+        PopoverMenuItemData("外观与配色", Icons.Rounded.Palette, Color(0xFF5856D6), onOpenAppearance),
+    )
+
+    Surface(
+        shape = SquircleShape(18.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
+        border = BorderStroke(
+            width = 0.5.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.7f),
+        ),
+        modifier = Modifier
+            .width(196.dp)
+            .shadow(
+                elevation = 14.dp,
+                shape = RoundedCornerShape(18.dp),
+                ambientColor = Color.Black.copy(alpha = if (isDark) 0.42f else 0.16f),
+                spotColor = Color.Black.copy(alpha = if (isDark) 0.42f else 0.16f),
+            ),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            items.forEachIndexed { index, item ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bounceClickable(scaleDown = 0.96f, onClick = item.onClick)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(SquircleShape(7.dp))
+                            .background(item.color),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = item.icon,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(11.dp))
+                    Text(
+                        text = item.label,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (index < items.lastIndex) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(start = 53.dp),
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                    )
+                }
+            }
+        }
     }
 }
 

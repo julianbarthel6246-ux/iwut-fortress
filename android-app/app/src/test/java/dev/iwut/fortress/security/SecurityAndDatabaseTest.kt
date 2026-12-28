@@ -916,6 +916,24 @@ class SecurityAndDatabaseTest {
         assertEquals(overrides, upgraded.overridesJson)
         assertFalse(upgraded.isSelected)
         assertTrue(upgraded.isBuiltin)
+
+        // Also verify upgrading from the previous 10-hue darker default palette
+        dao.upsertPalette(
+            PaletteEntity(
+                name = BuiltinPalettes.DEFAULT_NAME,
+                colorsJson = BuiltinPalettes.PREVIOUS_DEFAULT_COLORS_JSON,
+                overridesJson = overrides,
+                isBuiltin = true,
+                isSelected = true,
+            ),
+        )
+        repo.ensureDefaults()
+        val upgradedFromPrev = dao.getPalette(BuiltinPalettes.DEFAULT_NAME)
+        assertNotNull(upgradedFromPrev)
+        assertEquals(BuiltinPalettes.DEFAULT_COLORS_JSON, upgradedFromPrev!!.colorsJson)
+        assertEquals(overrides, upgradedFromPrev.overridesJson)
+        assertTrue(upgradedFromPrev.isSelected)
+        assertTrue(upgradedFromPrev.isBuiltin)
     }
 
     @Test

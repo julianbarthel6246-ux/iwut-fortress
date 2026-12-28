@@ -19,7 +19,7 @@ object BuiltinPalettes {
         "rgba(99,102,241,0.75)",
     )
 
-    internal val DEFAULT_COLORS_JSON: String = colors(
+    internal val PREVIOUS_DEFAULT_COLORS_JSON: String = colors(
         "#3474D4",
         "#1F8267",
         "#C24F36",
@@ -30,6 +30,24 @@ object BuiltinPalettes {
         "#3E7E42",
         "#874CAC",
         "#405CBA",
+    )
+
+    internal val DEFAULT_COLORS_JSON: String = colors(
+        "#76BDFF",
+        "#54D6B0",
+        "#FFA088",
+        "#BCB0FF",
+        "#FFA1C4",
+        "#57CCE8",
+        "#FFBE63",
+        "#7FD47B",
+        "#DAA3FA",
+        "#9CBDFF",
+    )
+
+    internal val MIGRATABLE_DEFAULT_COLORS_JSON: Set<String> = setOf(
+        LEGACY_DEFAULT_COLORS_JSON,
+        PREVIOUS_DEFAULT_COLORS_JSON,
     )
 
     val ALL: List<PaletteEntity> = listOf(
