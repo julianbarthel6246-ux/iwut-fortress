@@ -1,0 +1,452 @@
+package dev.iwut.fortress.ui
+
+import android.content.Context
+import android.security.keystore.StrongBoxUnavailableException
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import dev.iwut.fortress.data.CampusProtocolBridge
+import dev.iwut.fortress.data.CampusRepository
+import dev.iwut.fortress.data.CourseEntity
+import dev.iwut.fortress.data.CourseSource
+import dev.iwut.fortress.data.EncryptedDatabase
+import dev.iwut.fortress.data.UserProfileEntity
+import dev.iwut.fortress.sandbox.IsolatedShareResult
+import dev.iwut.fortress.security.HardwareKeyProvider
+import dev.iwut.fortress.security.KeyBackend
+import dev.iwut.fortress.security.SessionLockManager
+import dev.iwut.fortress.security.StrongBoxVault
+import dev.iwut.fortress.ui.schedule.ScheduleViewModel
+import dev.iwut.fortress.ui.schedule.SyncState
+import dev.iwut.fortress.ui.schedule.groupOverlappingCourses
+import dev.iwut.fortress.ui.schedule.visibleSections
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import uniffi.iwut_core.CourseChangeNotice
+import uniffi.iwut_core.CourseItem
+import uniffi.iwut_core.ExamItem
+import uniffi.iwut_core.GradeItem
+import uniffi.iwut_core.GradeSummary
+import uniffi.iwut_core.IwutException
+import uniffi.iwut_core.LabCaptcha
+import uniffi.iwut_core.StudentProfile
+import uniffi.iwut_core.TermSchedule
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class ScheduleViewModelTest {
+    private val testDispatcher = StandardTestDispatcher()
+    private lateinit var context: Context
+    private lateinit var vault: StrongBoxVault
+    private lateinit var db: EncryptedDatabase
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(testDispatcher)
+        context = ApplicationProvider.getApplicationContext()
+        context.getSharedPreferences(StrongBoxVault.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .commit()
+        vault = StrongBoxVault(context, FakeHardwareKeyProvider())
+        db = Room.inMemoryDatabaseBuilder(context, EncryptedDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
+        EncryptedDatabase.closeAndResetInstance()
+        Dispatchers.resetMain()
+    }
+
+    @Test
+    fun test_schedule_slot_grouper_stacks_overlapping_courses_without_hiding_any() {
+        val math = CourseEntity(
+            id = 1L,
+            name = "高等数学",
+            room = "鉴主101",
+            teacher = "张老师",
+            dayOfWeek = 1,
+            sectionStart = 1,
+            sectionEnd = 2,
+            weekStart = 1,
+            weekEnd = 16,
+            source = CourseSource.IMPORTED,
+        )
+        val physics = CourseEntity(
+            id = 2L,
+            name = "大学物理",
+            room = "鉴主202",
+            teacher = "李老师",
+            dayOfWeek = 1,
+            sectionStart = 2,
+            sectionEnd = 3,
+            weekStart = 1,
+            weekEnd = 16,
+            source = CourseSource.IMPORTED,
+        )
+        val separate = CourseEntity(
+            id = 3L,
+            name = "英语",
+            room = "东院301",
+            teacher = "王老师",
+            dayOfWeek = 1,
+            sectionStart = 8,
+            sectionEnd = 9,
+            weekStart = 1,
+            weekEnd = 16,
+            source = CourseSource.IMPORTED,
+        )
+        val wrongWeek = CourseEntity(
+            id = 4L,
+            name = "结课课程",
+            room = "东院101",
+            teacher = "赵老师",
+            dayOfWeek = 1,
+            sectionStart = 1,
+            sectionEnd = 2,
+            weekStart = 10,
+            weekEnd = 12,
+            source = CourseSource.IMPORTED,
+        )
+
+        val clusters = groupOverlappingCourses(
+            courses = listOf(physics, separate, math, wrongWeek),
+            week = 3,
+        )
+
+        assertEquals(2, clusters.size)
+        val merged = clusters[0]
+        assertEquals(1, merged.dayOfWeek)
+        assertEquals(1, merged.sectionStart)
+        assertEquals(3, merged.sectionEnd)
+        assertEquals(listOf("高等数学", "大学物理"), merged.courses.map { it.name })
+
+        val isolated = clusters[1]
+        assertEquals(1, isolated.dayOfWeek)
+        assertEquals(8, isolated.sectionStart)
+        assertEquals(9, isolated.sectionEnd)
+        assertEquals(listOf("英语"), isolated.courses.map { it.name })
+    }
+
+    @Test
+    fun test_schedule_viewmodel_week_math_handles_midday_collapse_and_manual_save() = runTest {
+        val coreOnly = listOf(
+            CourseEntity(
+                id = 1L,
+                name = "编译原理",
+                room = "鉴主301",
+                teacher = "陈老师",
+                dayOfWeek = 2,
+                sectionStart = 1,
+                sectionEnd = 2,
+                weekStart = 1,
+                weekEnd = 16,
+                source = CourseSource.IMPORTED,
+            ),
+        )
+        val collapsed = visibleSections(coursesInWeek = coreOnly, showMiddaySections = false)
+        assertFalse(6 in collapsed)
+        assertFalse(7 in collapsed)
+        assertFalse(13 in collapsed)
+        assertEquals(listOf(1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 14, 15, 16), collapsed)
+
+        val middayCourse = CourseEntity(
+            id = 2L,
+            name = "午间实验",
+            room = "实验楼201",
+            teacher = "刘老师",
+            dayOfWeek = 3,
+            sectionStart = 6,
+            sectionEnd = 6,
+            weekStart = 1,
+            weekEnd = 16,
+            source = CourseSource.LAB,
+        )
+        val expanded = visibleSections(
+            coursesInWeek = coreOnly + middayCourse,
+            showMiddaySections = false,
+        )
+        assertTrue(6 in expanded)
+        assertFalse(7 in expanded)
+        assertFalse(13 in expanded)
+
+        val bridge = FakeCampusBridge()
+        val sessionLock = SessionLockManager(vault = vault, scope = this)
+        val repo = CampusRepository(
+            db = db,
+            vault = vault,
+            sessionLock = sessionLock,
+            bridge = bridge,
+            clockMs = { 1_773_014_400_000L },
+        )
+        repo.ensureDefaults()
+        db.campusDao().upsertProfile(
+            UserProfileEntity(
+                studentId = "20230001",
+                name = "测试",
+                cardId = "10001",
+                college = "计算机学院",
+                eduLevel = "本科",
+                academicSystem = "BACHELOR",
+                termCode = "2025-2026-2",
+                termStartDate = "2026-03-02",
+                lastSyncedAt = 1L,
+            ),
+        )
+
+        val viewModel = ScheduleViewModel(
+            repository = repo,
+            parseShare = { IsolatedShareResult.Error("unused") },
+            clockMs = { 1_773_014_400_000L }, // 2026-03-09 00:00:00 UTC -> Week 2 in Asia/Shanghai
+        )
+        awaitUntil { viewModel.uiState.value.profile != null }
+        assertEquals(2, viewModel.uiState.value.currentActualWeek)
+        assertEquals(2, viewModel.uiState.value.selectedWeek)
+
+        val slots = listOf(
+            CourseEntity(
+                name = "操作系统研讨",
+                room = "博学北101",
+                teacher = "自己",
+                dayOfWeek = 1,
+                sectionStart = 6,
+                sectionEnd = 6,
+                weekStart = 1,
+                weekEnd = 8,
+                timeMode = "sections",
+                source = CourseSource.MANUAL,
+            ),
+            CourseEntity(
+                name = "操作系统研讨",
+                room = "博学北102",
+                teacher = "自己",
+                dayOfWeek = 4,
+                sectionStart = 14,
+                sectionEnd = 15,
+                weekStart = 1,
+                weekEnd = 8,
+                startTime = "19:00",
+                endTime = "20:35",
+                timeMode = "time",
+                source = CourseSource.MANUAL,
+            ),
+        )
+        viewModel.saveManualCourse(previousName = null, slots = slots)
+        awaitUntil { viewModel.uiState.value.courses.count { it.name == "操作系统研讨" } == 2 }
+        val saved = db.campusDao().getAllCourses().filter { it.name == "操作系统研讨" }
+        assertEquals(2, saved.size)
+        assertTrue(saved.all { it.source == CourseSource.MANUAL })
+        val afterSaveState = viewModel.uiState.value
+        val sectionsAfterSave = visibleSections(
+            coursesInWeek = afterSaveState.courses.filter { 2 in it.weekStart..it.weekEnd },
+            showMiddaySections = afterSaveState.settings.showMiddaySections,
+        )
+        assertTrue(6 in sectionsAfterSave)
+    }
+
+    @Test
+    fun test_schedule_viewmodel_sms_challenge_state_transitions_and_clears_on_cancel() = runTest {
+        val bridge = FakeCampusBridge().apply {
+            scheduleError = IwutException.SmsVerificationRequired("8899")
+        }
+        val sessionLock = SessionLockManager(vault = vault, scope = this)
+        val repo = CampusRepository(
+            db = db,
+            vault = vault,
+            sessionLock = sessionLock,
+            bridge = bridge,
+        )
+        repo.ensureDefaults()
+        db.campusDao().upsertProfile(
+            UserProfileEntity(
+                studentId = "20230001",
+                name = "测试",
+                cardId = "10001",
+                college = "计算机学院",
+                eduLevel = "本科",
+                academicSystem = "BACHELOR",
+                termCode = "2025-2026-2",
+                termStartDate = "2026-03-02",
+                lastSyncedAt = 1L,
+            ),
+        )
+
+        val viewModel = ScheduleViewModel(
+            repository = repo,
+            parseShare = { IsolatedShareResult.Error("unused") },
+        )
+        advanceUntilIdle()
+
+        viewModel.syncAcademicSchedule(
+            usernameBytes = "20230001".toByteArray(Charsets.UTF_8),
+            passwordBytes = "hunter2".toByteArray(Charsets.UTF_8),
+        )
+        awaitUntil { viewModel.uiState.value.syncState is SyncState.SmsChallenge }
+        val state = viewModel.uiState.value.syncState
+        assertTrue("Expected SmsChallenge, got $state", state is SyncState.SmsChallenge)
+        assertEquals("8899", (state as SyncState.SmsChallenge).phoneTail)
+
+        viewModel.cancelSmsChallenge()
+        assertEquals(SyncState.Idle, viewModel.uiState.value.syncState)
+    }
+
+    private fun awaitUntil(timeoutMs: Long = 5_000L, predicate: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            testDispatcher.scheduler.advanceUntilIdle()
+            if (predicate()) return
+            Thread.sleep(10L)
+        }
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertTrue("Timed out after ${timeoutMs}ms waiting for condition", predicate())
+    }
+
+    private class FakeHardwareKeyProvider : HardwareKeyProvider {
+        private val keys = mutableMapOf<String, SecretKey>()
+
+        override fun hasKey(alias: String): Boolean = keys.containsKey(alias)
+
+        override fun getOrCreateTier1Key(alias: String): Pair<SecretKey, KeyBackend> {
+            keys[alias]?.let { return it to KeyBackend.TEE }
+            return generate(alias)
+        }
+
+        override fun createTier2BioKey(alias: String): Pair<SecretKey, KeyBackend> = generate(alias)
+
+        override fun getExistingKey(alias: String): SecretKey? = keys[alias]
+
+        override fun deleteKey(alias: String) {
+            keys.remove(alias)
+        }
+
+        override fun createEncryptCipher(alias: String, isTier2: Boolean): Cipher =
+            Cipher.getInstance("AES/GCM/NoPadding").apply {
+                init(Cipher.ENCRYPT_MODE, keys.getValue(alias))
+            }
+
+        override fun createDecryptCipher(alias: String, iv: ByteArray, isTier2: Boolean): Cipher =
+            Cipher.getInstance("AES/GCM/NoPadding").apply {
+                init(Cipher.DECRYPT_MODE, keys.getValue(alias), GCMParameterSpec(128, iv))
+            }
+
+        private fun generate(alias: String): Pair<SecretKey, KeyBackend> {
+            try {
+                throw StrongBoxUnavailableException("test")
+            } catch (_: StrongBoxUnavailableException) {
+                val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+                keys[alias] = key
+                return key to KeyBackend.TEE
+            }
+        }
+    }
+
+    private class FakeCampusBridge : CampusProtocolBridge {
+        var scheduleError: Throwable? = null
+
+        override suspend fun bindProfile(username: ByteArray, password: ByteArray): StudentProfile =
+            StudentProfile(
+                studentId = "20230001",
+                name = "测试",
+                cardId = "10001",
+                college = "计算机学院",
+                eduLevel = "本科",
+                academicSystem = uniffi.iwut_core.AcademicSystem.BACHELOR,
+            )
+
+        override suspend fun clearSession() = Unit
+
+        override suspend fun fetchBachelorSchedule(
+            username: ByteArray,
+            password: ByteArray,
+            expectedStudentId: String?,
+        ): TermSchedule {
+            scheduleError?.let { throw it }
+            return TermSchedule("20230001", "2025-2026-2", "2026-03-02", emptyList())
+        }
+
+        override suspend fun fetchMasterSchedule(
+            username: ByteArray,
+            password: ByteArray,
+            expectedStudentId: String?,
+        ): TermSchedule {
+            scheduleError?.let { throw it }
+            return TermSchedule("20230001", "2025-2026-2", "2026-03-02", emptyList())
+        }
+
+        override suspend fun fetchBachelorGrades(
+            username: ByteArray,
+            password: ByteArray,
+            expectedStudentId: String?,
+        ): List<GradeItem> = emptyList()
+
+        override suspend fun fetchBachelorExams(
+            username: ByteArray,
+            password: ByteArray,
+            termCode: String,
+        ): List<ExamItem> = emptyList()
+
+        override suspend fun fetchMasterExams(
+            username: ByteArray,
+            password: ByteArray,
+            expectedStudentId: String?,
+        ): List<ExamItem> = emptyList()
+
+        override suspend fun fetchLabCaptcha(): LabCaptcha = LabCaptcha("k", "data:image/png;base64,")
+
+        override suspend fun fetchLabCourses(
+            username: ByteArray,
+            password: ByteArray,
+            captchaKey: String,
+            captchaCode: String,
+            termStartDate: String,
+        ): List<CourseItem> = emptyList()
+
+        override suspend fun submitCasSmsCode(code: String, allowRoot404: Boolean) = Unit
+
+        override suspend fun fetchMobileCaptcha(): ByteArray = ByteArray(0)
+
+        override suspend fun sendMobileSms(mobile: String, captcha: String) = Unit
+
+        override suspend fun loginMobile(
+            mobile: String,
+            code: String,
+            serviceUrl: String,
+            account: String?,
+        ) = Unit
+
+        override suspend fun setStrictPinning(enabled: Boolean) = Unit
+
+        override fun dedupeCourses(courses: List<CourseItem>): List<CourseItem> = courses
+
+        override fun diffCourseChanges(
+            previous: List<CourseItem>,
+            current: List<CourseItem>,
+            termStart: String,
+            nowMs: Long,
+        ): List<CourseChangeNotice> = emptyList()
+
+        override fun computeGradeSummary(grades: List<GradeItem>): GradeSummary =
+            error("unused")
+    }
+}

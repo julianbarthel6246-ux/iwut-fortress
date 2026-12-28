@@ -3,6 +3,8 @@ package dev.iwut.fortress.data
 import androidx.room.withTransaction
 import dev.iwut.fortress.security.SessionLockManager
 import dev.iwut.fortress.security.StrongBoxVault
+import org.json.JSONArray
+import org.json.JSONObject
 import uniffi.iwut_core.AcademicSystem
 import uniffi.iwut_core.CourseChangeNotice
 import uniffi.iwut_core.CourseItem
@@ -11,6 +13,8 @@ import uniffi.iwut_core.GradeItem
 import uniffi.iwut_core.GradeSummary
 import uniffi.iwut_core.IwutSession
 import uniffi.iwut_core.LabCaptcha
+import uniffi.iwut_core.SharedCoursePayload
+import uniffi.iwut_core.SharedPalettePayload
 import uniffi.iwut_core.StudentProfile
 import uniffi.iwut_core.TermSchedule
 import java.util.Arrays
@@ -166,6 +170,14 @@ class CampusRepository(
         dao.insertSettingsIfAbsent(AppSettingsEntity())
     }
 
+    fun hasCasCredentials(): Boolean =
+        vault.hasSecret(StrongBoxVault.SLOT_CAS_USER) &&
+            vault.hasSecret(StrongBoxVault.SLOT_CAS_PASS)
+
+    fun hasLabCredentials(): Boolean =
+        vault.hasSecret(StrongBoxVault.SLOT_LAB_USER) &&
+            vault.hasSecret(StrongBoxVault.SLOT_LAB_PASS)
+
     suspend fun saveCasCredentials(username: ByteArray, password: ByteArray) {
         sessionLock.withSessionKek { kek ->
             vault.saveSecret(StrongBoxVault.SLOT_CAS_USER, username, kek)
@@ -179,6 +191,21 @@ class CampusRepository(
             vault.saveSecret(StrongBoxVault.SLOT_LAB_PASS, password, kek)
         }
     }
+
+    suspend fun submitCasSmsCode(code: String, allowRoot404: Boolean) =
+        bridge.submitCasSmsCode(code, allowRoot404)
+
+    suspend fun fetchMobileCaptcha(): ByteArray = bridge.fetchMobileCaptcha()
+
+    suspend fun sendMobileSms(mobile: String, captcha: String) =
+        bridge.sendMobileSms(mobile, captcha)
+
+    suspend fun loginMobile(
+        mobile: String,
+        code: String,
+        serviceUrl: String,
+        account: String?,
+    ) = bridge.loginMobile(mobile, code, serviceUrl, account)
 
     suspend fun bindProfileFromVault(): UserProfileEntity = withCasCredentials { user, pass ->
         val profile = bridge.bindProfile(user, pass)
@@ -291,6 +318,69 @@ class CampusRepository(
 
     suspend fun saveManualCourseSlots(previousName: String?, slots: List<CourseEntity>) {
         dao.saveManualCourseSlots(previousName, slots)
+    }
+
+    suspend fun deleteCourseByName(name: String) {
+        dao.deleteCoursesByName(name)
+    }
+
+    suspend fun setCourseColorOverride(courseName: String, colorHex: String?) = db.withTransaction {
+        val palettes = dao.getAllPalettes()
+        val selected = palettes.firstOrNull { it.isSelected }
+            ?: palettes.firstOrNull { it.name == BuiltinPalettes.DEFAULT_NAME }
+            ?: return@withTransaction
+        val overrides = runCatching { JSONObject(selected.overridesJson) }.getOrDefault(JSONObject())
+        if (colorHex.isNullOrBlank()) {
+            overrides.remove(courseName)
+        } else {
+            overrides.put(courseName, colorHex)
+        }
+        dao.upsertPalette(selected.copy(overridesJson = overrides.toString()))
+    }
+
+    suspend fun importSharedCourse(payload: SharedCoursePayload) {
+        val entities = payload.slots.map { slot ->
+            CourseEntity(
+                name = payload.name,
+                room = slot.room,
+                teacher = payload.teacher,
+                dayOfWeek = slot.dayOfWeek.toInt(),
+                sectionStart = slot.sectionStart.toInt(),
+                sectionEnd = slot.sectionEnd.toInt(),
+                weekStart = slot.weekStart.toInt(),
+                weekEnd = slot.weekEnd.toInt(),
+                startTime = slot.startTime,
+                endTime = slot.endTime,
+                timeMode = slot.timeMode ?: if (!slot.startTime.isNullOrBlank() && !slot.endTime.isNullOrBlank()) "time" else "sections",
+                note = slot.note,
+                seat = slot.seat,
+                source = CourseSource.MANUAL,
+            )
+        }
+        dao.saveManualCourseSlots(previousName = payload.name, slots = entities)
+    }
+
+    suspend fun importSharedPalette(payload: SharedPalettePayload): String = db.withTransaction {
+        val existing = dao.getAllPalettes().associateBy { it.name }
+        var targetName = payload.name.ifBlank { "导入配色" }
+        if (existing[targetName]?.isBuiltin == true) {
+            targetName = "$targetName (导入)"
+        }
+        val colorsJson = JSONArray().apply { payload.colors.forEach { put(it) } }.toString()
+        val overridesJson = JSONObject().apply {
+            payload.overrides.forEach { put(it.courseName, it.color) }
+        }.toString()
+        dao.upsertPalette(
+            PaletteEntity(
+                name = targetName,
+                colorsJson = colorsJson,
+                overridesJson = overridesJson,
+                isBuiltin = false,
+                isSelected = false,
+            ),
+        )
+        dao.selectPalette(targetName)
+        targetName
     }
 
     fun computeGradeSummary(grades: List<GradeEntity>): GradeSummary =

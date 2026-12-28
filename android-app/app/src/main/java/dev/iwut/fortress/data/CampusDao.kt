@@ -32,6 +32,9 @@ interface CampusDao {
     @Query("DELETE FROM courses WHERE source = :source")
     suspend fun deleteCoursesBySource(source: String)
 
+    @Query("DELETE FROM courses WHERE name = :name")
+    suspend fun deleteCoursesByName(name: String)
+
     @Query("DELETE FROM courses WHERE name = :name AND source = :source")
     suspend fun deleteCoursesByNameAndSource(name: String, source: String)
 
