@@ -135,15 +135,17 @@ private fun FortressRoot(
     Box(modifier = Modifier.fillMaxSize()) {
         val loadedRepo = repository
         if (loadedRepo == null) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                if (initError != null) {
-                    Text(
-                        text = initError ?: "初始化失败",
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(24.dp),
-                    )
-                } else {
-                    CircularProgressIndicator()
+            if (lockState == LockState.Unlocked) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    if (initError != null) {
+                        Text(
+                            text = initError ?: "初始化失败",
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(24.dp),
+                        )
+                    } else {
+                        CircularProgressIndicator()
+                    }
                 }
             }
         } else {
@@ -180,17 +182,7 @@ private fun FortressRoot(
                 scheduleViewModel.ingestShareText(raw)
             }
 
-            if (lockState != LockState.Unlocked) {
-                BiometricLockOverlay(
-                    activity = activity,
-                    vault = app.vault,
-                    sessionLock = app.sessionLock,
-                    lockState = lockState,
-                    onTier2Reset = {
-                        initError = null
-                    },
-                )
-            } else {
+            if (lockState == LockState.Unlocked) {
                 Scaffold(
                     bottomBar = {
                         NavigationBar {
@@ -232,7 +224,7 @@ private fun FortressRoot(
             }
         }
 
-        if (loadedRepo == null && lockState != LockState.Unlocked) {
+        if (lockState != LockState.Unlocked) {
             BiometricLockOverlay(
                 activity = activity,
                 vault = app.vault,
