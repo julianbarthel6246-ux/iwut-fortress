@@ -7,6 +7,7 @@ android-app/app/src/main/jniLibs/
 
 # Android / Gradle build artifacts
 android-app/.gradle/
+android-app/.kotlin/
 android-app/build/
 android-app/app/build/
 android-app/local.properties

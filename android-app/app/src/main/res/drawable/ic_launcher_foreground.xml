@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Hollow fortress shield frame (stays well inside 66dp adaptive safe zone) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M54,25.5L74.5,32.2C75.4,32.5 76,33.3 76,34.3L76,50.5C76,63.8 66.5,75.2 54,80.8C41.5,75.2 32,63.8 32,50.5L32,34.3C32,33.3 32.6,32.5 33.5,32.2ZM54,30.6L70.2,35.9C70.8,36.1 71.2,36.6 71.2,37.3L71.2,50.2C71.2,60.7 63.8,69.8 54,74.8C44.2,69.8 36.8,60.7 36.8,50.2L36.8,37.3C36.8,36.6 37.2,36.1 37.8,35.9Z" />
+    <!-- Minimal geometric timetable / bastion blocks inside the shield -->
+    <path
+        android:fillColor="#FF83D5CB"
+        android:pathData="M45.5,42L50.5,42A2,2 0 0,1 52.5,44L52.5,48.5A2,2 0 0,1 50.5,50.5L45.5,50.5A2,2 0 0,1 43.5,48.5L43.5,44A2,2 0 0,1 45.5,42Z" />
+    <path
+        android:fillColor="#FF83D5CB"
+        android:pathData="M57.5,42L62.5,42A2,2 0 0,1 64.5,44L64.5,48.5A2,2 0 0,1 62.5,50.5L57.5,50.5A2,2 0 0,1 55.5,48.5L55.5,44A2,2 0 0,1 57.5,42Z" />
+    <path
+        android:fillColor="#FF83D5CB"
+        android:pathData="M45.5,53.5L62.5,53.5A2,2 0 0,1 64.5,55.5L64.5,58.5A2,2 0 0,1 62.5,60.5L45.5,60.5A2,2 0 0,1 43.5,58.5L43.5,55.5A2,2 0 0,1 45.5,53.5Z" />
+    <!-- Lower keystone accent -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M51.5,63.5L56.5,63.5A1.5,1.5 0 0,1 58,65A1.5,1.5 0 0,1 56.5,66.5L51.5,66.5A1.5,1.5 0 0,1 50,65A1.5,1.5 0 0,1 51.5,63.5Z" />
+</vector>
