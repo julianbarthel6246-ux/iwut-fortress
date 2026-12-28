@@ -23,7 +23,7 @@ class WlanTileService : TileService() {
         }
 
         scope.launch {
-            val vault = StrongBoxVault(applicationContext, requireBiometricAuth = false)
+            val vault = StrongBoxVault(applicationContext)
             val userBytes = runCatching { vault.loadSecret(StrongBoxVault.SLOT_WLAN_USER) }.getOrNull()
             val passBytes = runCatching { vault.loadSecret(StrongBoxVault.SLOT_WLAN_PASS) }.getOrNull()
             if (userBytes == null || passBytes == null) {

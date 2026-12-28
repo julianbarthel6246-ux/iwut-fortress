@@ -1,0 +1,87 @@
+package dev.iwut.fortress
+
+import android.app.Application
+import dev.iwut.fortress.data.CampusRepository
+import dev.iwut.fortress.data.EncryptedDatabase
+import dev.iwut.fortress.data.UniffiCampusProtocolBridge
+import dev.iwut.fortress.security.PanicWipeManager
+import dev.iwut.fortress.security.SessionLockManager
+import dev.iwut.fortress.security.StrongBoxVault
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import uniffi.iwut_core.IwutSession
+import uniffi.iwut_core.generateVisitorId
+
+class FortressApp : Application() {
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    val vault: StrongBoxVault by lazy { StrongBoxVault(this) }
+
+    @Volatile
+    private var activeRepository: CampusRepository? = null
+    private val initMutex = Mutex()
+
+    val sessionLock: SessionLockManager by lazy {
+        SessionLockManager(
+            vault = vault,
+            scope = appScope,
+            onSessionCleared = { activeRepository?.clearSession() },
+        )
+    }
+
+    val panicWipeManager: PanicWipeManager by lazy {
+        PanicWipeManager(
+            context = this,
+            vault = vault,
+            sessionLock = sessionLock,
+            clearRustSession = {
+                try {
+                    activeRepository?.clearSession()
+                } finally {
+                    activeRepository = null
+                }
+            },
+        )
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        sessionLock.attachToProcessLifecycle()
+    }
+
+    /** Must be invoked off the main thread (loads SQLCipher + initializes KeyStore key). */
+    suspend fun getDatabase(): EncryptedDatabase = withContext(Dispatchers.IO) {
+        EncryptedDatabase.getInstance(this@FortressApp, vault)
+    }
+
+    /** Lazily constructs the Rust-backed repository off the main thread. */
+    suspend fun getRepository(): CampusRepository =
+        activeRepository ?: initMutex.withLock {
+            activeRepository ?: withContext(Dispatchers.IO) {
+                val db = EncryptedDatabase.getInstance(this@FortressApp, vault)
+                val settings = db.campusDao().getSettings()
+                val visitorId = vault.getOrCreateVisitorId { generateVisitorId() }
+                val session = IwutSession(
+                    visitorId = visitorId,
+                    strictPinning = settings?.strictTlsPinning ?: true,
+                )
+                CampusRepository(
+                    db = db,
+                    vault = vault,
+                    sessionLock = sessionLock,
+                    bridge = UniffiCampusProtocolBridge(session),
+                ).also { repo ->
+                    repo.ensureDefaults()
+                    activeRepository = repo
+                }
+            }
+        }
+
+    fun resetCachedRepository() {
+        activeRepository = null
+    }
+}

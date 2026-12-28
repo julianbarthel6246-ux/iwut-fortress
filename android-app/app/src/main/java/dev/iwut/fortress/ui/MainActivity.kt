@@ -58,7 +58,7 @@ private fun FortressRoot() {
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
             runCatching {
-                val vault = StrongBoxVault(context, requireBiometricAuth = false)
+                val vault = StrongBoxVault(context)
                 strongBoxActive = vault.isStrongBoxActive()
                 val db = EncryptedDatabase.getInstance(context, vault)
                 db.campusDao().getAllCourses()

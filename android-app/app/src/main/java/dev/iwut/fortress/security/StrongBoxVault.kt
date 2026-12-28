@@ -4,95 +4,124 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
+import android.security.keystore.StrongBoxUnavailableException
 import android.security.keystore.UserNotAuthenticatedException
 import android.util.Base64
 import org.json.JSONObject
 import java.security.KeyStore
+import java.security.ProviderException
 import java.security.SecureRandom
 import java.util.Arrays
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
-class VaultAuthRequiredException(cause: Throwable) :
+enum class KeyBackend {
+    STRONGBOX,
+    TEE,
+}
+
+class VaultAuthRequiredException(cause: Throwable? = null) :
     SecurityException("Biometric authentication required", cause)
+
+class VaultBiometricInvalidatedException(cause: Throwable? = null) :
+    SecurityException("Biometric key permanently invalidated by enrollment change", cause)
 
 class VaultDecryptionException(message: String, cause: Throwable? = null) :
     SecurityException(message, cause)
 
-class StrongBoxVault(
-    context: Context,
-    private val requireBiometricAuth: Boolean = false,
-) {
-    private val appContext = context.applicationContext
-    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val hasStrongBox: Boolean =
-        appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
+internal interface HardwareKeyProvider {
+    fun hasKey(alias: String): Boolean
+    fun getOrCreateTier1Key(alias: String): Pair<SecretKey, KeyBackend>
+    fun createTier2BioKey(alias: String): Pair<SecretKey, KeyBackend>
+    fun getExistingKey(alias: String): SecretKey?
+    fun deleteKey(alias: String)
+    fun createEncryptCipher(alias: String, isTier2: Boolean): Cipher
+    fun createDecryptCipher(alias: String, iv: ByteArray, isTier2: Boolean): Cipher
+}
 
-    fun isStrongBoxActive(): Boolean = hasStrongBox
+private class AndroidKeyStoreProvider(
+    private val deviceHasStrongBox: Boolean,
+) : HardwareKeyProvider {
+    private fun keyStore(): KeyStore =
+        KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
 
-    fun hasSecret(slot: String): Boolean = prefs.contains(slot)
+    override fun hasKey(alias: String): Boolean = keyStore().containsAlias(alias)
 
-    fun saveSecret(slot: String, plaintext: ByteArray) {
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        try {
-            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-        } catch (e: UserNotAuthenticatedException) {
-            throw VaultAuthRequiredException(e)
+    override fun getOrCreateTier1Key(alias: String): Pair<SecretKey, KeyBackend> {
+        val ks = keyStore()
+        (ks.getKey(alias, null) as? SecretKey)?.let { existing ->
+            val inferred = if (deviceHasStrongBox) KeyBackend.STRONGBOX else KeyBackend.TEE
+            return existing to inferred
         }
-        val ciphertext = cipher.doFinal(plaintext)
-        val payload = JSONObject()
-            .put("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
-            .put("ct", Base64.encodeToString(ciphertext, Base64.NO_WRAP))
-            .toString()
-        prefs.edit().putString(slot, payload).apply()
-        Arrays.fill(ciphertext, 0.toByte())
+        return generateAesKey(alias, requireBioAuth = false)
     }
 
-    fun loadSecret(slot: String): ByteArray? {
-        val raw = prefs.getString(slot, null) ?: return null
-        return try {
-            val obj = JSONObject(raw)
-            val iv = Base64.decode(obj.getString("iv"), Base64.NO_WRAP)
-            val ct = Base64.decode(obj.getString("ct"), Base64.NO_WRAP)
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
-            cipher.doFinal(ct)
-        } catch (e: UserNotAuthenticatedException) {
-            throw VaultAuthRequiredException(e)
-        } catch (e: Exception) {
-            throw VaultDecryptionException("Failed to decrypt vault slot '$slot'", e)
+    override fun createTier2BioKey(alias: String): Pair<SecretKey, KeyBackend> {
+        deleteKey(alias)
+        return generateAesKey(alias, requireBioAuth = true)
+    }
+
+    override fun getExistingKey(alias: String): SecretKey? =
+        keyStore().getKey(alias, null) as? SecretKey
+
+    override fun deleteKey(alias: String) {
+        val ks = keyStore()
+        if (ks.containsAlias(alias)) {
+            ks.deleteEntry(alias)
         }
     }
 
-    fun getOrCreateDatabasePassphrase(): ByteArray {
-        if (hasSecret(SLOT_DB_KEY)) {
-            return loadSecret(SLOT_DB_KEY)
-                ?: throw VaultDecryptionException("Database passphrase slot vanished mid-read")
+    override fun createEncryptCipher(alias: String, isTier2: Boolean): Cipher {
+        val key = if (isTier2) {
+            getExistingKey(alias) ?: createTier2BioKey(alias).first
+        } else {
+            getOrCreateTier1Key(alias).first
         }
-        val key = ByteArray(32)
-        SecureRandom().nextBytes(key)
-        saveSecret(SLOT_DB_KEY, key)
-        return key
-    }
-
-    fun wipeAll() {
-        prefs.edit().clear().apply()
-        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        if (ks.containsAlias(KEY_ALIAS)) {
-            ks.deleteEntry(KEY_ALIAS)
+        return Cipher.getInstance(TRANSFORMATION).apply {
+            init(Cipher.ENCRYPT_MODE, key)
         }
     }
 
-    private fun getOrCreateKey(): SecretKey {
-        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+    override fun createDecryptCipher(alias: String, iv: ByteArray, isTier2: Boolean): Cipher {
+        val key = if (isTier2) {
+            getExistingKey(alias)
+                ?: throw VaultDecryptionException("Tier-2 biometric key '$alias' is missing")
+        } else {
+            getOrCreateTier1Key(alias).first
+        }
+        return Cipher.getInstance(TRANSFORMATION).apply {
+            init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+        }
+    }
 
+    private fun generateAesKey(alias: String, requireBioAuth: Boolean): Pair<SecretKey, KeyBackend> {
+        if (deviceHasStrongBox) {
+            try {
+                return buildAndGenerateKey(alias, requireBioAuth, useStrongBox = true) to KeyBackend.STRONGBOX
+            } catch (_: StrongBoxUnavailableException) {
+                // Automatic TEE fallback when StrongBox chip is unavailable or exhausted
+            } catch (e: ProviderException) {
+                if (e.cause !is StrongBoxUnavailableException) {
+                    throw e
+                }
+            }
+        }
+        return buildAndGenerateKey(alias, requireBioAuth, useStrongBox = false) to KeyBackend.TEE
+    }
+
+    private fun buildAndGenerateKey(
+        alias: String,
+        requireBioAuth: Boolean,
+        useStrongBox: Boolean,
+    ): SecretKey {
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         val builder = KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
+            alias,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
         )
             .setKeySize(256)
@@ -100,19 +129,17 @@ class StrongBoxVault(
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setRandomizedEncryptionRequired(true)
 
-        if (hasStrongBox) {
+        if (useStrongBox) {
             builder.setIsStrongBoxBacked(true)
         }
-        if (requireBiometricAuth) {
+        if (requireBioAuth) {
             builder.setUserAuthenticationRequired(true)
+            builder.setInvalidatedByBiometricEnrollment(true)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                builder.setUserAuthenticationParameters(
-                    AUTH_VALIDITY_SECONDS,
-                    KeyProperties.AUTH_BIOMETRIC_STRONG,
-                )
+                builder.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
             } else {
                 @Suppress("DEPRECATION")
-                builder.setUserAuthenticationValidityDurationSeconds(AUTH_VALIDITY_SECONDS)
+                builder.setUserAuthenticationValidityDurationSeconds(-1)
             }
         }
 
@@ -120,17 +147,422 @@ class StrongBoxVault(
         return generator.generateKey()
     }
 
-    companion object {
-        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
-        private const val PREFS_NAME = "iwut_fortress_vault"
-        private const val KEY_ALIAS = "dev.iwut.fortress.master_key"
-        private const val TRANSFORMATION = "AES/GCM/NoPadding"
-        private const val AUTH_VALIDITY_SECONDS = 30
+    private companion object {
+        const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        const val TRANSFORMATION = "AES/GCM/NoPadding"
+        const val GCM_TAG_BITS = 128
+    }
+}
 
+class StrongBoxVault internal constructor(
+    context: Context,
+    private val keyProvider: HardwareKeyProvider,
+) {
+    constructor(context: Context) : this(
+        context.applicationContext,
+        AndroidKeyStoreProvider(
+            deviceHasStrongBox = context.applicationContext.packageManager
+                .hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE),
+        ),
+    )
+
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val lock = Any()
+    private val random = SecureRandom()
+
+    fun keyBackend(): KeyBackend {
+        val stored = prefs.getString(KEY_BACKEND, null)
+        if (stored != null) {
+            return runCatching { KeyBackend.valueOf(stored) }.getOrDefault(KeyBackend.TEE)
+        }
+        return if (appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)) {
+            KeyBackend.STRONGBOX
+        } else {
+            KeyBackend.TEE
+        }
+    }
+
+    fun isStrongBoxActive(): Boolean = keyBackend() == KeyBackend.STRONGBOX
+
+    fun isBiometricLockEnabled(): Boolean = prefs.getBoolean(KEY_BIO_LOCK_ENABLED, false)
+
+    fun hasSecret(slot: String): Boolean = prefs.contains(slot)
+
+    /**
+     * Generates or loads the 256-bit CSPRNG database key from Tier-1 storage and returns the
+     * ASCII UTF-8 bytes of `x'<64 lowercase hex>'` (67 bytes), bypassing SQLCipher PBKDF2.
+     * No intermediate JVM String is allocated for the key material.
+     */
+    fun getOrCreateSqlCipherRawKey(): ByteArray = synchronized(lock) {
+        val rawKey = if (hasSecret(SLOT_DB_KEY)) {
+            loadTier1SecretLocked(SLOT_DB_KEY)
+                ?: throw VaultDecryptionException("Database master key slot vanished mid-read")
+        } else {
+            ByteArray(32).also { generated ->
+                random.nextBytes(generated)
+                saveTier1SecretLocked(SLOT_DB_KEY, generated)
+            }
+        }
+        return try {
+            formatSqlCipherRawKey(rawKey)
+        } finally {
+            Arrays.fill(rawKey, 0.toByte())
+        }
+    }
+
+    fun getOrCreateVisitorId(generator: () -> String): String = synchronized(lock) {
+        if (hasSecret(SLOT_VISITOR_ID)) {
+            val existing = loadTier1SecretLocked(SLOT_VISITOR_ID)
+            if (existing != null) {
+                return try {
+                    String(existing, Charsets.UTF_8)
+                } finally {
+                    Arrays.fill(existing, 0.toByte())
+                }
+            }
+        }
+        val fresh = generator()
+        val bytes = fresh.toByteArray(Charsets.UTF_8)
+        try {
+            saveTier1SecretLocked(SLOT_VISITOR_ID, bytes)
+        } finally {
+            Arrays.fill(bytes, 0.toByte())
+        }
+        return fresh
+    }
+
+    fun saveSecret(slot: String, plaintext: ByteArray, sessionKek: ByteArray? = null) = synchronized(lock) {
+        val useTier2 = slot in TIER2_ELIGIBLE_SLOTS && isBiometricLockEnabled()
+        val payload = if (useTier2) {
+            val kek = sessionKek ?: throw VaultAuthRequiredException()
+            encryptWithSessionKek(plaintext, kek)
+        } else {
+            ensureTier1KeyLocked()
+            encryptWithTier1Locked(plaintext)
+        }
+        commitOrThrow(prefs.edit().putString(slot, payload))
+    }
+
+    fun loadSecret(slot: String, sessionKek: ByteArray? = null): ByteArray? = synchronized(lock) {
+        val raw = prefs.getString(slot, null) ?: return null
+        val obj = runCatching { JSONObject(raw) }
+            .getOrElse { throw VaultDecryptionException("Corrupt vault payload in '$slot'", it) }
+        val tier = obj.optInt(JSON_TIER, TIER_BG)
+        return if (tier == TIER_SESSION_KEK) {
+            val kek = sessionKek ?: throw VaultAuthRequiredException()
+            decryptWithSessionKek(slot, obj, kek)
+        } else {
+            decryptWithTier1Locked(slot, obj)
+        }
+    }
+
+    fun removeSecret(slot: String) = synchronized(lock) {
+        commitOrThrow(prefs.edit().remove(slot))
+    }
+
+    /**
+     * Prepares a fresh Tier-2 `bio_key` Cipher in ENCRYPT_MODE for `BiometricPrompt.CryptoObject`.
+     */
+    fun prepareTier2WrapCipher(): Cipher = synchronized(lock) {
+        check(!isBiometricLockEnabled()) { "Biometric lock is already enabled" }
+        val (_, backend) = keyProvider.createTier2BioKey(BIO_KEY_ALIAS)
+        recordKeyBackendLocked(backend)
+        return try {
+            keyProvider.createEncryptCipher(BIO_KEY_ALIAS, isTier2 = true)
+        } catch (e: KeyPermanentlyInvalidatedException) {
+            throw VaultBiometricInvalidatedException(e)
+        }
+    }
+
+    /**
+     * Prepares the Tier-2 `bio_key` Cipher in DECRYPT_MODE for `BiometricPrompt.CryptoObject`.
+     */
+    fun prepareTier2UnwrapCipher(): Cipher? = synchronized(lock) {
+        val raw = prefs.getString(SLOT_WRAPPED_SESSION_KEK, null) ?: return null
+        val obj = runCatching { JSONObject(raw) }
+            .getOrElse { throw VaultDecryptionException("Corrupt wrapped session KEK", it) }
+        val iv = Base64.decode(obj.getString(JSON_IV), Base64.NO_WRAP)
+        return try {
+            keyProvider.createDecryptCipher(BIO_KEY_ALIAS, iv, isTier2 = true)
+        } catch (e: KeyPermanentlyInvalidatedException) {
+            throw VaultBiometricInvalidatedException(e)
+        }
+    }
+
+    /**
+     * Atomically enables Tier-2 biometric lock by generating a random 256-bit Session KEK,
+     * wrapping it with `bio_key`, migrating existing CAS & Lab secrets to Session KEK encryption,
+     * and committing all slot updates in a single synchronous `.commit()`.
+     * Caller assumes ownership of the returned `sessionKek` array and must zero it on lock.
+     */
+    fun enableBiometricLock(authenticatedEncryptCipher: Cipher? = null): ByteArray = synchronized(lock) {
+        check(!isBiometricLockEnabled()) { "Biometric lock is already enabled" }
+        val stagedPlaintexts = mutableMapOf<String, ByteArray>()
+        val sessionKek = ByteArray(32).also { random.nextBytes(it) }
+        var createdNewKey = false
+        try {
+            for (slot in TIER2_ELIGIBLE_SLOTS) {
+                loadTier1SecretLocked(slot)?.let { stagedPlaintexts[slot] = it }
+            }
+
+            val wrapCipher = if (authenticatedEncryptCipher != null) {
+                authenticatedEncryptCipher
+            } else {
+                val (_, backend) = keyProvider.createTier2BioKey(BIO_KEY_ALIAS)
+                createdNewKey = true
+                recordKeyBackendLocked(backend)
+                keyProvider.createEncryptCipher(BIO_KEY_ALIAS, isTier2 = true)
+            }
+
+            val wrappedPayload = encryptWithCipher(sessionKek, wrapCipher, TIER_SESSION_KEK)
+            val editor = prefs.edit()
+                .putString(SLOT_WRAPPED_SESSION_KEK, wrappedPayload)
+                .putBoolean(KEY_BIO_LOCK_ENABLED, true)
+
+            for ((slot, plaintext) in stagedPlaintexts) {
+                editor.putString(slot, encryptWithSessionKek(plaintext, sessionKek))
+            }
+            commitOrThrow(editor)
+            sessionKek
+        } catch (e: KeyPermanentlyInvalidatedException) {
+            Arrays.fill(sessionKek, 0.toByte())
+            if (createdNewKey) {
+                runCatching { keyProvider.deleteKey(BIO_KEY_ALIAS) }
+            }
+            throw VaultBiometricInvalidatedException(e)
+        } catch (e: UserNotAuthenticatedException) {
+            Arrays.fill(sessionKek, 0.toByte())
+            if (createdNewKey) {
+                runCatching { keyProvider.deleteKey(BIO_KEY_ALIAS) }
+            }
+            throw VaultAuthRequiredException(e)
+        } catch (e: Exception) {
+            Arrays.fill(sessionKek, 0.toByte())
+            if (createdNewKey) {
+                runCatching { keyProvider.deleteKey(BIO_KEY_ALIAS) }
+            }
+            throw e
+        } finally {
+            stagedPlaintexts.values.forEach { Arrays.fill(it, 0.toByte()) }
+        }
+    }
+
+    /**
+     * Unwraps the persisted Session KEK using Tier-2 `bio_key`.
+     */
+    fun unlockSessionKek(authenticatedDecryptCipher: Cipher? = null): ByteArray = synchronized(lock) {
+        val raw = prefs.getString(SLOT_WRAPPED_SESSION_KEK, null)
+            ?: throw VaultDecryptionException("Wrapped session KEK is missing")
+        val obj = runCatching { JSONObject(raw) }
+            .getOrElse { throw VaultDecryptionException("Corrupt wrapped session KEK", it) }
+        val iv = Base64.decode(obj.getString(JSON_IV), Base64.NO_WRAP)
+        val ct = Base64.decode(obj.getString(JSON_CT), Base64.NO_WRAP)
+        return try {
+            val cipher = authenticatedDecryptCipher
+                ?: keyProvider.createDecryptCipher(BIO_KEY_ALIAS, iv, isTier2 = true)
+            cipher.doFinal(ct)
+        } catch (e: KeyPermanentlyInvalidatedException) {
+            throw VaultBiometricInvalidatedException(e)
+        } catch (e: UserNotAuthenticatedException) {
+            throw VaultAuthRequiredException(e)
+        } catch (e: Exception) {
+            throw VaultDecryptionException("Failed to unwrap session KEK", e)
+        } finally {
+            Arrays.fill(ct, 0.toByte())
+        }
+    }
+
+    /**
+     * Atomically migrates CAS & Lab credentials back to Tier-1 (`bg_key`), disables biometric lock,
+     * and deletes Tier-2 `bio_key`.
+     */
+    fun disableBiometricLock(sessionKek: ByteArray) = synchronized(lock) {
+        val stagedPlaintexts = mutableMapOf<String, ByteArray>()
+        try {
+            ensureTier1KeyLocked()
+            for (slot in TIER2_ELIGIBLE_SLOTS) {
+                val raw = prefs.getString(slot, null) ?: continue
+                val obj = JSONObject(raw)
+                val tier = obj.optInt(JSON_TIER, TIER_BG)
+                stagedPlaintexts[slot] = if (tier == TIER_SESSION_KEK) {
+                    decryptWithSessionKek(slot, obj, sessionKek)
+                } else {
+                    decryptWithTier1Locked(slot, obj)
+                }
+            }
+
+            val editor = prefs.edit()
+                .remove(SLOT_WRAPPED_SESSION_KEK)
+                .putBoolean(KEY_BIO_LOCK_ENABLED, false)
+            for ((slot, plaintext) in stagedPlaintexts) {
+                editor.putString(slot, encryptWithTier1Locked(plaintext))
+            }
+            commitOrThrow(editor)
+            runCatching { keyProvider.deleteKey(BIO_KEY_ALIAS) }
+        } finally {
+            stagedPlaintexts.values.forEach { Arrays.fill(it, 0.toByte()) }
+        }
+    }
+
+    /**
+     * Non-destructive recovery after `KeyPermanentlyInvalidatedException`:
+     * deletes `bio_key`, `wrapped_session_kek`, and Tier-2 encrypted CAS/Lab slots while keeping
+     * Tier-1 (`bg_key`, `sqlcipher_master_key`, WLAN creds, `visitor_id`, local Room DB) intact.
+     */
+    fun resetInvalidatedTier2Lock() = synchronized(lock) {
+        runCatching { keyProvider.deleteKey(BIO_KEY_ALIAS) }
+        val editor = prefs.edit()
+            .remove(SLOT_WRAPPED_SESSION_KEK)
+            .putBoolean(KEY_BIO_LOCK_ENABLED, false)
+        for (slot in TIER2_ELIGIBLE_SLOTS) {
+            editor.remove(slot)
+        }
+        commitOrThrow(editor)
+    }
+
+    fun wipeAllKeysAndPrefs() = synchronized(lock) {
+        commitOrThrow(prefs.edit().clear())
+        runCatching { keyProvider.deleteKey(BG_KEY_ALIAS) }
+        runCatching { keyProvider.deleteKey(BIO_KEY_ALIAS) }
+    }
+
+    private fun ensureTier1KeyLocked() {
+        if (!keyProvider.hasKey(BG_KEY_ALIAS)) {
+            val (_, backend) = keyProvider.getOrCreateTier1Key(BG_KEY_ALIAS)
+            recordKeyBackendLocked(backend)
+        }
+    }
+
+    private fun recordKeyBackendLocked(backend: KeyBackend) {
+        commitOrThrow(prefs.edit().putString(KEY_BACKEND, backend.name))
+    }
+
+    private fun saveTier1SecretLocked(slot: String, plaintext: ByteArray) {
+        ensureTier1KeyLocked()
+        val payload = encryptWithTier1Locked(plaintext)
+        commitOrThrow(prefs.edit().putString(slot, payload))
+    }
+
+    private fun loadTier1SecretLocked(slot: String): ByteArray? {
+        val raw = prefs.getString(slot, null) ?: return null
+        val obj = runCatching { JSONObject(raw) }
+            .getOrElse { throw VaultDecryptionException("Corrupt vault payload in '$slot'", it) }
+        return decryptWithTier1Locked(slot, obj)
+    }
+
+    private fun encryptWithTier1Locked(plaintext: ByteArray): String {
+        val cipher = try {
+            keyProvider.createEncryptCipher(BG_KEY_ALIAS, isTier2 = false)
+        } catch (e: UserNotAuthenticatedException) {
+            throw VaultAuthRequiredException(e)
+        }
+        return encryptWithCipher(plaintext, cipher, TIER_BG)
+    }
+
+    private fun decryptWithTier1Locked(slot: String, obj: JSONObject): ByteArray {
+        val iv = Base64.decode(obj.getString(JSON_IV), Base64.NO_WRAP)
+        val ct = Base64.decode(obj.getString(JSON_CT), Base64.NO_WRAP)
+        return try {
+            val cipher = keyProvider.createDecryptCipher(BG_KEY_ALIAS, iv, isTier2 = false)
+            cipher.doFinal(ct)
+        } catch (e: UserNotAuthenticatedException) {
+            throw VaultAuthRequiredException(e)
+        } catch (e: Exception) {
+            throw VaultDecryptionException("Failed to decrypt vault slot '$slot'", e)
+        } finally {
+            Arrays.fill(ct, 0.toByte())
+        }
+    }
+
+    private fun encryptWithSessionKek(plaintext: ByteArray, sessionKek: ByteArray): String {
+        val key = SecretKeySpec(sessionKek, "AES")
+        val cipher = Cipher.getInstance(TRANSFORMATION).apply {
+            init(Cipher.ENCRYPT_MODE, key)
+        }
+        return encryptWithCipher(plaintext, cipher, TIER_SESSION_KEK)
+    }
+
+    private fun decryptWithSessionKek(slot: String, obj: JSONObject, sessionKek: ByteArray): ByteArray {
+        val iv = Base64.decode(obj.getString(JSON_IV), Base64.NO_WRAP)
+        val ct = Base64.decode(obj.getString(JSON_CT), Base64.NO_WRAP)
+        return try {
+            val key = SecretKeySpec(sessionKek, "AES")
+            val cipher = Cipher.getInstance(TRANSFORMATION).apply {
+                init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+            }
+            cipher.doFinal(ct)
+        } catch (e: Exception) {
+            throw VaultDecryptionException("Failed to decrypt Tier-2 vault slot '$slot'", e)
+        } finally {
+            Arrays.fill(ct, 0.toByte())
+        }
+    }
+
+    private fun encryptWithCipher(plaintext: ByteArray, cipher: Cipher, tier: Int): String {
+        val ciphertext = cipher.doFinal(plaintext)
+        return try {
+            JSONObject()
+                .put(JSON_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+                .put(JSON_CT, Base64.encodeToString(ciphertext, Base64.NO_WRAP))
+                .put(JSON_TIER, tier)
+                .toString()
+        } finally {
+            Arrays.fill(ciphertext, 0.toByte())
+        }
+    }
+
+    private fun commitOrThrow(editor: android.content.SharedPreferences.Editor) {
+        check(editor.commit()) { "Synchronous SharedPreferences.commit() failed for vault" }
+    }
+
+    private fun formatSqlCipherRawKey(rawKey: ByteArray): ByteArray {
+        require(rawKey.size == 32) { "Expected 32-byte SQLCipher master key" }
+        val hex = "0123456789abcdef"
+        val out = ByteArray(3 + rawKey.size * 2)
+        out[0] = 'x'.code.toByte()
+        out[1] = '\''.code.toByte()
+        for (i in rawKey.indices) {
+            val v = rawKey[i].toInt() and 0xFF
+            out[2 + i * 2] = hex[v ushr 4].code.toByte()
+            out[3 + i * 2] = hex[v and 0x0F].code.toByte()
+        }
+        out[out.lastIndex] = '\''.code.toByte()
+        return out
+    }
+
+    companion object {
+        internal const val PREFS_NAME = "iwut_fortress_vault"
+        internal const val BG_KEY_ALIAS = "dev.iwut.fortress.bg_key"
+        internal const val BIO_KEY_ALIAS = "dev.iwut.fortress.bio_key"
+
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val GCM_TAG_BITS = 128
+
+        private const val JSON_IV = "iv"
+        private const val JSON_CT = "ct"
+        private const val JSON_TIER = "tier"
+        private const val TIER_BG = 1
+        private const val TIER_SESSION_KEK = 2
+
+        private const val KEY_BIO_LOCK_ENABLED = "bio_lock_enabled"
+        private const val KEY_BACKEND = "key_backend"
+
+        const val SLOT_DB_KEY = "sqlcipher_master_key"
+        const val SLOT_WRAPPED_SESSION_KEK = "wrapped_session_kek"
+        const val SLOT_VISITOR_ID = "visitor_id"
         const val SLOT_CAS_USER = "cas_username"
         const val SLOT_CAS_PASS = "cas_password"
+        const val SLOT_LAB_USER = "lab_username"
+        const val SLOT_LAB_PASS = "lab_password"
         const val SLOT_WLAN_USER = "wlan_username"
         const val SLOT_WLAN_PASS = "wlan_password"
-        private const val SLOT_DB_KEY = "sqlcipher_passphrase"
+
+        val TIER2_ELIGIBLE_SLOTS = setOf(
+            SLOT_CAS_USER,
+            SLOT_CAS_PASS,
+            SLOT_LAB_USER,
+            SLOT_LAB_PASS,
+        )
     }
 }
