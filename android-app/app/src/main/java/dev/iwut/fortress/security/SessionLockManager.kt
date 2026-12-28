@@ -1,5 +1,6 @@
 package dev.iwut.fortress.security
 
+import android.os.SystemClock
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -9,9 +10,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Arrays
+import kotlin.coroutines.coroutineContext
 
 enum class LockState {
     Unlocked,
@@ -24,10 +25,12 @@ class SessionLockManager(
     private val scope: CoroutineScope,
     private val onSessionCleared: suspend () -> Unit = {},
     private val timeoutMs: Long = BACKGROUND_LOCK_TIMEOUT_MS,
+    private val elapsedRealtimeMs: () -> Long = { SystemClock.elapsedRealtime() },
 ) : DefaultLifecycleObserver {
     private val stateLock = Any()
     private var sessionKek: ByteArray? = null
     private var backgroundTimerJob: Job? = null
+    private var backgroundedAtMs: Long? = null
 
     private val _lockState = MutableStateFlow(
         if (vault.isBiometricLockEnabled()) LockState.Locked else LockState.Unlocked,
@@ -54,6 +57,7 @@ class SessionLockManager(
         synchronized(stateLock) {
             backgroundTimerJob?.cancel()
             backgroundTimerJob = null
+            backgroundedAtMs = null
             val previous = sessionKek
             if (previous != null && previous !== kek) {
                 Arrays.fill(previous, 0.toByte())
@@ -68,31 +72,46 @@ class SessionLockManager(
             if (sessionKek == null && !vault.isBiometricLockEnabled()) {
                 return
             }
+            if (backgroundedAtMs == null) {
+                backgroundedAtMs = elapsedRealtimeMs()
+            }
             backgroundTimerJob?.cancel()
             backgroundTimerJob = scope.launch {
                 delay(timeoutMs)
-                if (isActive) {
-                    performLock(cancelTimer = false)
-                }
+                performLock(cancelTimer = false, expectedJob = coroutineContext[Job])
             }
         }
     }
 
     fun onForeground() {
+        var expired = false
         synchronized(stateLock) {
+            val startedAt = backgroundedAtMs
+            backgroundedAtMs = null
             backgroundTimerJob?.cancel()
             backgroundTimerJob = null
+            if (startedAt != null && elapsedRealtimeMs() - startedAt >= timeoutMs) {
+                zeroAndClearKekLocked()
+                _lockState.value = LockState.Locked
+                expired = true
+            }
+        }
+        if (expired) {
+            scope.launch {
+                runCatching { onSessionCleared() }
+            }
         }
     }
 
     suspend fun lockNow() {
-        performLock(cancelTimer = true)
+        performLock(cancelTimer = true, expectedJob = null)
     }
 
     suspend fun markBiometricInvalidated() {
         synchronized(stateLock) {
             backgroundTimerJob?.cancel()
             backgroundTimerJob = null
+            backgroundedAtMs = null
             zeroAndClearKekLocked()
             _lockState.value = LockState.BiometricInvalidated
         }
@@ -103,6 +122,7 @@ class SessionLockManager(
         synchronized(stateLock) {
             backgroundTimerJob?.cancel()
             backgroundTimerJob = null
+            backgroundedAtMs = null
             zeroAndClearKekLocked()
             _lockState.value = if (vault.isBiometricLockEnabled()) {
                 LockState.Locked
@@ -110,6 +130,12 @@ class SessionLockManager(
                 LockState.Unlocked
             }
         }
+    }
+
+    internal fun currentTimerJob(): Job? = synchronized(stateLock) { backgroundTimerJob }
+
+    internal suspend fun tryLockFromTimer(timerJob: Job) {
+        performLock(cancelTimer = false, expectedJob = timerJob)
     }
 
     /**
@@ -130,16 +156,24 @@ class SessionLockManager(
         }
     }
 
-    private suspend fun performLock(cancelTimer: Boolean) {
+    private suspend fun performLock(cancelTimer: Boolean, expectedJob: Job?) {
+        var shouldClear = false
         synchronized(stateLock) {
+            if (expectedJob != null && backgroundTimerJob !== expectedJob) {
+                return
+            }
             if (cancelTimer) {
                 backgroundTimerJob?.cancel()
             }
             backgroundTimerJob = null
+            backgroundedAtMs = null
             zeroAndClearKekLocked()
             _lockState.value = LockState.Locked
+            shouldClear = true
         }
-        runCatching { onSessionCleared() }
+        if (shouldClear) {
+            runCatching { onSessionCleared() }
+        }
     }
 
     private fun zeroAndClearKekLocked() {

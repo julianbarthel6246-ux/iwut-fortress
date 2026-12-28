@@ -17,6 +17,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -344,6 +345,158 @@ class SecurityAndDatabaseTest {
         assertEquals("博学北楼202", afterRollback.first { it.name == "高等数学" }.room)
         assertNotNull(afterRollback.find { it.name == "手动研讨课" && it.source == CourseSource.MANUAL })
         assertEquals(1, dao.getAllNotifications().size)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun test_session_lock_manager_doze_elapsed_clock_wipes_on_foreground() = runTest {
+        var fakeElapsedMs = 1_000L
+        var clearedCount = 0
+        val lockManager = SessionLockManager(
+            vault = vault,
+            scope = this,
+            onSessionCleared = { clearedCount += 1 },
+            timeoutMs = 60_000L,
+            elapsedRealtimeMs = { fakeElapsedMs },
+        )
+
+        val kek = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        lockManager.unlock(kek)
+        lockManager.onBackground()
+
+        // Simulate Android Doze / suspend-to-RAM: elapsedRealtime advances >60s while coroutine delay does NOT fire
+        fakeElapsedMs += 60_000L
+        lockManager.onForeground()
+        assertEquals(LockState.Locked, lockManager.lockState.value)
+        assertTrue("Session KEK must be zeroed immediately on foreground after Doze", kek.all { it == 0.toByte() })
+
+        runCurrent()
+        assertEquals(1, clearedCount)
+
+        // Foregrounding before 60s elapsed keeps session unlocked
+        val kek2 = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        val copy2 = kek2.copyOf()
+        lockManager.unlock(kek2)
+        lockManager.onBackground()
+        fakeElapsedMs += 59_999L
+        lockManager.onForeground()
+        runCurrent()
+        assertEquals(LockState.Unlocked, lockManager.lockState.value)
+        assertArrayEquals(copy2, kek2)
+        assertEquals(1, clearedCount)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun test_session_lock_manager_stale_timer_cannot_clobber_fresh_unlock() = runTest {
+        var clearedCount = 0
+        val lockManager = SessionLockManager(
+            vault = vault,
+            scope = this,
+            onSessionCleared = { clearedCount += 1 },
+            timeoutMs = 60_000L,
+            elapsedRealtimeMs = { 10_000L },
+        )
+
+        val oldKek = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        lockManager.unlock(oldKek)
+        lockManager.onBackground()
+        val staleJob = lockManager.currentTimerJob()
+        assertNotNull(staleJob)
+
+        // User returns to foreground and unlocks with a fresh KEK while old timer races
+        lockManager.onForeground()
+        val freshKek = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        val freshCopy = freshKek.copyOf()
+        lockManager.unlock(freshKek)
+
+        // Stale timer job executes after foreground + fresh unlock: must be ignored
+        lockManager.tryLockFromTimer(staleJob!!)
+        assertEquals(LockState.Unlocked, lockManager.lockState.value)
+        assertArrayEquals(freshCopy, freshKek)
+        assertEquals(0, clearedCount)
+
+        // Even a stale job racing a *second* backgrounding timer must be ignored
+        lockManager.onBackground()
+        val currentJob = lockManager.currentTimerJob()
+        assertNotNull(currentJob)
+        lockManager.tryLockFromTimer(staleJob)
+        assertEquals(LockState.Unlocked, lockManager.lockState.value)
+        assertArrayEquals(freshCopy, freshKek)
+        assertEquals(0, clearedCount)
+
+        // Only the active job may lock and wipe the KEK
+        lockManager.tryLockFromTimer(currentJob!!)
+        assertEquals(LockState.Locked, lockManager.lockState.value)
+        assertTrue(freshKek.all { it == 0.toByte() })
+        assertEquals(1, clearedCount)
+    }
+
+    @Test
+    fun test_vault_fails_closed_on_tier1_downgrade_and_cross_slot_swap() {
+        vault.saveSecret(StrongBoxVault.SLOT_VISITOR_ID, "visitor-123".toByteArray(Charsets.UTF_8))
+        vault.saveSecret(StrongBoxVault.SLOT_CAS_PASS, "cas-secret".toByteArray(Charsets.UTF_8))
+        val sessionKek = vault.enableBiometricLock()
+
+        val prefs = context.getSharedPreferences(StrongBoxVault.PREFS_NAME, Context.MODE_PRIVATE)
+        val validTier2Raw = prefs.getString(StrongBoxVault.SLOT_CAS_PASS, null)!!
+        val visitorRaw = prefs.getString(StrongBoxVault.SLOT_VISITOR_ID, null)!!
+
+        // 1. Cross-slot ciphertext swap: copy Tier-1 visitor_id blob into Tier-2 cas_password
+        check(prefs.edit().putString(StrongBoxVault.SLOT_CAS_PASS, visitorRaw).commit())
+        try {
+            vault.loadSecret(StrongBoxVault.SLOT_CAS_PASS, sessionKek = sessionKek)
+            fail("Expected VaultDecryptionException on Tier-1 downgrade / cross-slot swap")
+        } catch (_: VaultDecryptionException) {
+            // Expected
+        }
+
+        // 2. Same Tier-1 ciphertext forged with tier=2 must fail AES-GCM AAD verification
+        val forgedTier2 = JSONObject(visitorRaw).put("tier", 2).toString()
+        check(prefs.edit().putString(StrongBoxVault.SLOT_CAS_PASS, forgedTier2).commit())
+        try {
+            vault.loadSecret(StrongBoxVault.SLOT_CAS_PASS, sessionKek = sessionKek)
+            fail("Expected VaultDecryptionException on forged tier=2 AAD mismatch")
+        } catch (_: VaultDecryptionException) {
+            // Expected
+        }
+
+        // 3. Missing tier field must fail closed
+        val missingTier = JSONObject(validTier2Raw).apply { remove("tier") }.toString()
+        check(prefs.edit().putString(StrongBoxVault.SLOT_CAS_PASS, missingTier).commit())
+        try {
+            vault.loadSecret(StrongBoxVault.SLOT_CAS_PASS, sessionKek = sessionKek)
+            fail("Expected VaultDecryptionException on missing tier field")
+        } catch (_: VaultDecryptionException) {
+            // Expected
+        }
+
+        // 4. Cross-slot swap between two Tier-2 slots must fail AES-GCM AAD verification
+        vault.saveSecret(StrongBoxVault.SLOT_LAB_PASS, "lab-secret".toByteArray(Charsets.UTF_8), sessionKek)
+        val labRaw = prefs.getString(StrongBoxVault.SLOT_LAB_PASS, null)!!
+        check(prefs.edit().putString(StrongBoxVault.SLOT_CAS_PASS, labRaw).commit())
+        try {
+            vault.loadSecret(StrongBoxVault.SLOT_CAS_PASS, sessionKek = sessionKek)
+            fail("Expected VaultDecryptionException on cross-slot Tier-2 ciphertext swap")
+        } catch (_: VaultDecryptionException) {
+            // Expected
+        }
+
+        // 5. Cross-slot swap between two Tier-1 slots must also fail AES-GCM AAD verification
+        check(prefs.edit().putString(StrongBoxVault.SLOT_WLAN_PASS, visitorRaw).commit())
+        try {
+            vault.loadSecret(StrongBoxVault.SLOT_WLAN_PASS)
+            fail("Expected VaultDecryptionException on cross-slot Tier-1 ciphertext swap")
+        } catch (_: VaultDecryptionException) {
+            // Expected
+        }
+
+        // 6. Legitimate Tier-2 payload still decrypts cleanly with matching AAD & Session KEK
+        check(prefs.edit().putString(StrongBoxVault.SLOT_CAS_PASS, validTier2Raw).commit())
+        assertArrayEquals(
+            "cas-secret".toByteArray(Charsets.UTF_8),
+            vault.loadSecret(StrongBoxVault.SLOT_CAS_PASS, sessionKek = sessionKek),
+        )
     }
 
     private class FakeHardwareKeyProvider(
