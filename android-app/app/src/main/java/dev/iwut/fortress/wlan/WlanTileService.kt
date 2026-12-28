@@ -5,65 +5,60 @@ import android.service.quicksettings.TileService
 import dev.iwut.fortress.security.StrongBoxVault
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.util.Arrays
 
 class WlanTileService : TileService() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var stateJob: Job? = null
+
+    override fun onStartListening() {
+        super.onStartListening()
+        stateJob?.cancel()
+        stateJob = uiScope.launch {
+            WlanLoginRunner.state.collect { runState ->
+                renderTile(runState)
+            }
+        }
+    }
+
+    override fun onStopListening() {
+        stateJob?.cancel()
+        stateJob = null
+        super.onStopListening()
+    }
 
     override fun onClick() {
         super.onClick()
-        qsTile?.apply {
-            state = Tile.STATE_ACTIVE
-            subtitle = "正在认证..."
-            updateTile()
+        val appContext = applicationContext
+        val trigger = {
+            WlanLoginRunner.launchConnect(appContext, StrongBoxVault(appContext), showToast = false)
         }
-
-        scope.launch {
-            val vault = StrongBoxVault(applicationContext)
-            val userBytes = runCatching { vault.loadSecret(StrongBoxVault.SLOT_WLAN_USER) }.getOrNull()
-            val passBytes = runCatching { vault.loadSecret(StrongBoxVault.SLOT_WLAN_PASS) }.getOrNull()
-            if (userBytes == null || passBytes == null) {
-                userBytes?.let { Arrays.fill(it, 0.toByte()) }
-                passBytes?.let { Arrays.fill(it, 0.toByte()) }
-                updateSubtitleOnMain(Tile.STATE_INACTIVE, "未保存校园网凭据")
-                return@launch
-            }
-            val result = try {
-                WlanAuthenticator(applicationContext).login(
-                    String(userBytes, Charsets.UTF_8),
-                    String(passBytes, Charsets.UTF_8),
-                )
-            } finally {
-                Arrays.fill(userBytes, 0.toByte())
-                Arrays.fill(passBytes, 0.toByte())
-            }
-
-            when (result.status) {
-                WlanStatus.CONNECTED -> updateSubtitleOnMain(Tile.STATE_ACTIVE, "已连接校园网")
-                WlanStatus.ALREADY_ONLINE -> updateSubtitleOnMain(Tile.STATE_ACTIVE, "网络已在线")
-                WlanStatus.NOT_ON_WIFI -> updateSubtitleOnMain(Tile.STATE_INACTIVE, "未连接 Wi-Fi")
-                WlanStatus.AUTH_FAILED -> updateSubtitleOnMain(Tile.STATE_INACTIVE, result.message ?: "认证失败")
-                WlanStatus.NETWORK_ERROR -> updateSubtitleOnMain(Tile.STATE_INACTIVE, "网络不可用")
-            }
+        if (isLocked) {
+            unlockAndRun(trigger)
+        } else {
+            trigger()
         }
     }
 
-    private suspend fun updateSubtitleOnMain(state: Int, text: String) {
-        withContext(Dispatchers.Main) {
-            qsTile?.apply {
-                this.state = state
-                subtitle = text
-                updateTile()
-            }
-        }
+    private fun renderTile(runState: WlanRunState) {
+        val tile = qsTile ?: return
+        tile.label = TILE_LABEL
+        tile.subtitle = runState.subtitle
+        tile.state = if (runState.isActive) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+        tile.contentDescription = "$TILE_LABEL, ${runState.subtitle}"
+        tile.updateTile()
     }
 
     override fun onDestroy() {
-        scope.cancel()
+        stateJob?.cancel()
+        uiScope.cancel()
         super.onDestroy()
+    }
+
+    companion object {
+        private const val TILE_LABEL = "校园网登录"
     }
 }

@@ -9,15 +9,19 @@ class PanicWipeManager(
     private val vault: StrongBoxVault,
     private val sessionLock: SessionLockManager,
     private val clearRustSession: suspend () -> Unit = {},
+    private val defaultCancelSystemIntegrations: suspend () -> Unit = {},
+    private val defaultResetWidgetsAfterWipe: suspend () -> Unit = {},
 ) {
     private val appContext = context.applicationContext
 
-    suspend fun executeFullWipe(onCancelSystemIntegrations: suspend () -> Unit = {}) {
+    suspend fun executeFullWipe(
+        onCancelSystemIntegrations: suspend () -> Unit = defaultCancelSystemIntegrations,
+    ) {
         // 1. Clear Rust in-memory session, then lock & zero Session KEK
         runCatching { clearRustSession() }
         sessionLock.lockNow()
 
-        // 2. Cancel alarms, notifications, DND schedules, and widgets
+        // 2. Cancel alarms, notifications, WorkManager jobs, and DND rules
         runCatching { onCancelSystemIntegrations() }
 
         // 3. Close Room singleton and remove SQLCipher DB files + local wallpapers
@@ -37,6 +41,9 @@ class PanicWipeManager(
 
         // 4. Destroy KeyStore keys and synchronously wipe SharedPreferences
         vault.wipeAllKeysAndPrefs()
+
+        // 5. Reset Glance widgets after DB & keys are gone so they render empty without recreating DB
+        runCatching { defaultResetWidgetsAfterWipe() }
     }
 
     companion object {

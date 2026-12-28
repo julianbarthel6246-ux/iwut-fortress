@@ -8,12 +8,16 @@ import android.net.Uri
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.Dns
-import okhttp3.FormBody
 import okhttp3.HttpUrl
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
+import okio.BufferedSink
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.net.InetAddress
+import java.util.Arrays
 import java.util.concurrent.TimeUnit
 
 enum class WlanStatus { CONNECTED, ALREADY_ONLINE, NOT_ON_WIFI, AUTH_FAILED, NETWORK_ERROR }
@@ -24,37 +28,49 @@ class WlanAuthenticator(context: Context) {
     private val cm = context.applicationContext
         .getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
-    fun login(username: String, password: String): WlanResult {
-        val wifi = findWifiNetwork() ?: return WlanResult(WlanStatus.NOT_ON_WIFI)
-        val client = OkHttpClient.Builder()
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(8, TimeUnit.SECONDS)
-            .socketFactory(wifi.socketFactory)
-            .dns(object : Dns {
-                override fun lookup(hostname: String): List<InetAddress> =
-                    wifi.getAllByName(hostname).toList()
-            })
-            .cookieJar(InMemoryJar())
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .build()
+    /**
+     * Authenticates against the campus WLAN portal over the physical non-VPN Wi-Fi interface.
+     * Both [usernameBytes] and [passwordBytes] are unconditionally zeroed in `finally`.
+     */
+    fun login(usernameBytes: ByteArray, passwordBytes: ByteArray): WlanResult {
+        try {
+            val wifi = findWifiNetwork() ?: return WlanResult(WlanStatus.NOT_ON_WIFI)
+            val client = OkHttpClient.Builder()
+                .connectTimeout(8, TimeUnit.SECONDS)
+                .readTimeout(8, TimeUnit.SECONDS)
+                .socketFactory(wifi.socketFactory)
+                .dns(object : Dns {
+                    override fun lookup(hostname: String): List<InetAddress> =
+                        wifi.getAllByName(hostname).toList()
+                })
+                .cookieJar(InMemoryJar())
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build()
 
-        val result = try {
-            val portal = probePortal(client)
-            if (portal == null) {
-                WlanResult(WlanStatus.ALREADY_ONLINE)
-            } else {
-                val csrf = fetchCsrf(client)
-                submitLogin(client, username, password, portal, csrf)
+            val result = try {
+                val portal = probePortal(client)
+                if (portal == null) {
+                    WlanResult(WlanStatus.ALREADY_ONLINE)
+                } else {
+                    val csrf = fetchCsrf(client)
+                    submitLogin(client, usernameBytes, passwordBytes, portal, csrf)
+                }
+            } catch (e: Exception) {
+                WlanResult(WlanStatus.NETWORK_ERROR, e.message)
+            } finally {
+                client.dispatcher.executorService.shutdown()
+                client.connectionPool.evictAll()
             }
-        } catch (e: Exception) {
-            WlanResult(WlanStatus.NETWORK_ERROR, e.message)
-        }
 
-        // Notify Android ConnectivityManager so the OS clears captive-portal state immediately
-        val online = result.status == WlanStatus.CONNECTED || result.status == WlanStatus.ALREADY_ONLINE
-        runCatching { cm.reportNetworkConnectivity(wifi, online) }
-        return result
+            // Notify Android ConnectivityManager so the OS clears captive-portal state immediately
+            val online = result.status == WlanStatus.CONNECTED || result.status == WlanStatus.ALREADY_ONLINE
+            runCatching { cm.reportNetworkConnectivity(wifi, online) }
+            return result
+        } finally {
+            Arrays.fill(usernameBytes, 0.toByte())
+            Arrays.fill(passwordBytes, 0.toByte())
+        }
     }
 
     private fun findWifiNetwork(): Network? {
@@ -84,7 +100,7 @@ class WlanAuthenticator(context: Context) {
         client.newCall(req).execute().use { resp ->
             val location = resp.header("Location") ?: return null
             val uri = Uri.parse(location)
-            if (uri.host != null && uri.host != GATEWAY_HOST) return null
+            if (uri.host != GATEWAY_HOST) return null
             val nasId = uri.getQueryParameter("nasId")
                 ?: uri.lastPathSegment?.takeIf { it.isNotBlank() }
                 ?: return null
@@ -104,38 +120,97 @@ class WlanAuthenticator(context: Context) {
 
     private fun submitLogin(
         client: OkHttpClient,
-        username: String,
-        password: String,
+        usernameBytes: ByteArray,
+        passwordBytes: ByteArray,
         portal: Pair<String, String>,
         csrf: String,
     ): WlanResult {
-        val form = FormBody.Builder()
-            .add("username", username)
-            .add("password", password)
-            .add("nasId", portal.first)
-            .add("switchip", portal.second)
-            .add("userIpv4", "")
-            .add("userMac", "")
-            .add("captcha", "")
-            .add("captchaId", "")
-            .build()
-        val req = Request.Builder()
-            .url("$GATEWAY/api/account/login")
-            .header("x-csrf-token", csrf)
-            .post(form)
-            .build()
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                return WlanResult(WlanStatus.NETWORK_ERROR, "HTTP ${resp.code}")
+        val encodedBody = buildFormBodyBytes(
+            usernameBytes = usernameBytes,
+            passwordBytes = passwordBytes,
+            nasId = portal.first,
+            switchIp = portal.second,
+        )
+        val body = object : RequestBody() {
+            override fun contentType() = FORM_MEDIA_TYPE
+            override fun contentLength(): Long = encodedBody.size.toLong()
+            override fun writeTo(sink: BufferedSink) {
+                sink.write(encodedBody)
             }
-            val bodyStr = resp.body?.string()?.takeIf { it.isNotBlank() }
-                ?: return WlanResult(WlanStatus.NETWORK_ERROR, "Empty login response")
-            val json = JSONObject(bodyStr)
-            val msg = json.optString("msg").takeIf { it.isNotBlank() }
-            return if (json.optInt("code", -1) == 0) {
-                WlanResult(WlanStatus.CONNECTED, msg)
+        }
+        return try {
+            val req = Request.Builder()
+                .url("$GATEWAY/api/account/login")
+                .header("x-csrf-token", csrf)
+                .post(body)
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return WlanResult(WlanStatus.NETWORK_ERROR, "HTTP ${resp.code}")
+                }
+                val bodyStr = resp.body?.string()?.takeIf { it.isNotBlank() }
+                    ?: return WlanResult(WlanStatus.NETWORK_ERROR, "Empty login response")
+                val json = JSONObject(bodyStr)
+                val msg = json.optString("msg").takeIf { it.isNotBlank() }
+                if (json.optInt("code", -1) == 0) {
+                    WlanResult(WlanStatus.CONNECTED, msg)
+                } else {
+                    WlanResult(WlanStatus.AUTH_FAILED, msg)
+                }
+            }
+        } finally {
+            Arrays.fill(encodedBody, 0.toByte())
+        }
+    }
+
+    private fun buildFormBodyBytes(
+        usernameBytes: ByteArray,
+        passwordBytes: ByteArray,
+        nasId: String,
+        switchIp: String,
+    ): ByteArray {
+        val out = ByteArrayOutputStream(usernameBytes.size + passwordBytes.size + 128)
+        fun appendField(name: String, rawValue: ByteArray, first: Boolean = false) {
+            if (!first) out.write('&'.code)
+            out.write(name.toByteArray(Charsets.US_ASCII))
+            out.write('='.code)
+            writePercentEncoded(out, rawValue)
+        }
+        val nasBytes = nasId.toByteArray(Charsets.UTF_8)
+        val switchBytes = switchIp.toByteArray(Charsets.UTF_8)
+        val empty = ByteArray(0)
+        try {
+            appendField("username", usernameBytes, first = true)
+            appendField("password", passwordBytes)
+            appendField("nasId", nasBytes)
+            appendField("switchip", switchBytes)
+            appendField("userIpv4", empty)
+            appendField("userMac", empty)
+            appendField("captcha", empty)
+            appendField("captchaId", empty)
+            return out.toByteArray()
+        } finally {
+            Arrays.fill(nasBytes, 0.toByte())
+            Arrays.fill(switchBytes, 0.toByte())
+            out.reset()
+        }
+    }
+
+    private fun writePercentEncoded(out: ByteArrayOutputStream, bytes: ByteArray) {
+        for (raw in bytes) {
+            val b = raw.toInt() and 0xFF
+            val isUnreserved = (b in 'a'.code..'z'.code) ||
+                (b in 'A'.code..'Z'.code) ||
+                (b in '0'.code..'9'.code) ||
+                b == '-'.code || b == '_'.code || b == '.'.code || b == '*'.code
+            if (isUnreserved) {
+                out.write(b)
+            } else if (b == ' '.code) {
+                out.write('+'.code)
             } else {
-                WlanResult(WlanStatus.AUTH_FAILED, msg)
+                out.write('%'.code)
+                out.write(HEX_UPPER[b ushr 4].code)
+                out.write(HEX_UPPER[b and 0x0F].code)
             }
         }
     }
@@ -150,8 +225,10 @@ class WlanAuthenticator(context: Context) {
     }
 
     companion object {
-        private const val PROBE_URL = "http://223.5.5.5/generate_204"
-        private const val GATEWAY_HOST = "172.30.21.100"
+        const val PROBE_URL = "http://223.5.5.5/generate_204"
+        const val GATEWAY_HOST = "172.30.21.100"
         private const val GATEWAY = "http://$GATEWAY_HOST"
+        private val FORM_MEDIA_TYPE = "application/x-www-form-urlencoded; charset=UTF-8".toMediaType()
+        private const val HEX_UPPER = "0123456789ABCDEF"
     }
 }

@@ -1,12 +1,18 @@
 package dev.iwut.fortress
 
 import android.app.Application
+import android.os.Process
+import androidx.work.Configuration
 import dev.iwut.fortress.data.CampusRepository
 import dev.iwut.fortress.data.EncryptedDatabase
 import dev.iwut.fortress.data.UniffiCampusProtocolBridge
+import dev.iwut.fortress.dnd.CourseDndScheduler
+import dev.iwut.fortress.notification.ReminderRefreshWorker
+import dev.iwut.fortress.notification.ReminderScheduler
 import dev.iwut.fortress.security.PanicWipeManager
 import dev.iwut.fortress.security.SessionLockManager
 import dev.iwut.fortress.security.StrongBoxVault
+import dev.iwut.fortress.widget.WidgetAlarmReceiver
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -16,8 +22,11 @@ import kotlinx.coroutines.withContext
 import uniffi.iwut_core.IwutSession
 import uniffi.iwut_core.generateVisitorId
 
-class FortressApp : Application() {
+class FortressApp : Application(), Configuration.Provider {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    override val workManagerConfiguration: Configuration
+        get() = Configuration.Builder().build()
 
     val vault: StrongBoxVault by lazy { StrongBoxVault(this) }
 
@@ -45,12 +54,24 @@ class FortressApp : Application() {
                     activeRepository = null
                 }
             },
+            defaultCancelSystemIntegrations = {
+                runCatching { ReminderRefreshWorker.cancel(this@FortressApp) }
+                runCatching { ReminderScheduler.cancelAll(this@FortressApp) }
+                runCatching { CourseDndScheduler.clearAll(this@FortressApp) }
+                runCatching { WidgetAlarmReceiver.cancelAlarm(this@FortressApp) }
+            },
+            defaultResetWidgetsAfterWipe = {
+                WidgetAlarmReceiver.resetAll(this@FortressApp)
+            },
         )
     }
 
     override fun onCreate() {
         super.onCreate()
         sessionLock.attachToProcessLifecycle()
+        if (!Process.isIsolated() && getProcessName() == packageName) {
+            ReminderRefreshWorker.schedulePeriodic(this)
+        }
     }
 
     /** Must be invoked off the main thread (loads SQLCipher + initializes KeyStore key). */

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">iWUT Fortress</string>
+    <string name="wlan_shortcut_short_label">校园网登录</string>
+    <string name="wlan_shortcut_long_label">一键连接校园网</string>
+</resources>
