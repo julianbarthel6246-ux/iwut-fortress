@@ -161,7 +161,7 @@ fun FloatingNavBar(
         modifier = modifier
             .navigationBarsPadding()
             .padding(horizontal = 20.dp, vertical = 10.dp)
-            .height(64.dp)
+            .height(62.dp)
             .fillMaxWidth()
             .shadow(
                 elevation = 16.dp,
@@ -172,15 +172,15 @@ fun FloatingNavBar(
             .clip(CircleShape)
             .background(barBg)
             .border(width = 0.8.dp, color = borderColor, shape = CircleShape)
-            .padding(horizontal = 6.dp, vertical = 6.dp),
+            .padding(horizontal = 6.dp, vertical = 5.dp),
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val tabWidth = maxWidth / tabs.size
             val indicatorOffsetX by animateDpAsState(
                 targetValue = tabWidth * selectedIndex,
                 animationSpec = spring(
-                    dampingRatio = 0.68f,
-                    stiffness = 360f,
+                    dampingRatio = 0.65f,
+                    stiffness = 380f,
                 ),
                 label = "navPillOffset",
             )
@@ -287,10 +287,11 @@ private fun FloatingNavTabItem(
         Text(
             text = tab.label,
             color = contentColor,
-            fontSize = 11.sp,
-            lineHeight = 13.sp,
+            fontSize = 10.5.sp,
+            lineHeight = 12.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
+            softWrap = false,
         )
     }
 }
@@ -299,16 +300,19 @@ private fun FloatingNavTabItem(
 fun MenuGroup(
     modifier: Modifier = Modifier,
     title: String? = null,
+    footer: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
         if (!title.isNullOrBlank()) {
             Text(
                 text = title,
-                fontSize = 12.sp,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 14.dp, bottom = 6.dp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 16.dp, bottom = 7.dp),
             )
         }
         Surface(
@@ -316,8 +320,8 @@ fun MenuGroup(
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(
-                width = 0.6.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                width = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
             ),
         ) {
             Column(
@@ -325,15 +329,24 @@ fun MenuGroup(
                 content = content,
             )
         }
+        if (!footer.isNullOrBlank()) {
+            Text(
+                text = footer,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 7.dp),
+            )
+        }
     }
 }
 
 @Composable
-fun MenuDivider() {
+fun MenuDivider(startPadding: androidx.compose.ui.unit.Dp = 60.dp) {
     HorizontalDivider(
-        modifier = Modifier.padding(start = 58.dp),
-        thickness = 0.6.dp,
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+        modifier = Modifier.padding(start = startPadding),
+        thickness = 0.5.dp,
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
     )
 }
 
@@ -364,13 +377,13 @@ fun MenuItem(
     }
 
     Row(
-        modifier = rowModifier.padding(horizontal = 14.dp, vertical = 12.dp),
+        modifier = rowModifier.padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             modifier = Modifier
-                .size(32.dp)
-                .clip(RoundedCornerShape(9.dp))
+                .size(30.dp)
+                .clip(RoundedCornerShape(8.dp))
                 .background(iconBg),
             contentAlignment = Alignment.Center,
         ) {
@@ -378,7 +391,7 @@ fun MenuItem(
                 imageVector = icon,
                 contentDescription = null,
                 tint = Color.White,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(17.dp),
             )
         }
         Spacer(modifier = Modifier.width(12.dp))
@@ -388,40 +401,45 @@ fun MenuItem(
         ) {
             Text(
                 text = label,
-                fontSize = 15.sp,
+                fontSize = 15.5.sp,
                 fontWeight = FontWeight.Medium,
                 color = if (enabled) resolvedLabelColor else resolvedLabelColor.copy(alpha = 0.45f),
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis,
             )
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,
-                    fontSize = 12.sp,
+                    fontSize = 12.5.sp,
                     lineHeight = 16.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
         if (!value.isNullOrBlank()) {
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(10.dp))
             Text(
                 text = value,
-                fontSize = 13.sp,
+                fontSize = 14.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         if (trailing != null) {
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(12.dp))
             trailing()
         } else if (onClick != null) {
             Spacer(modifier = Modifier.width(4.dp))
             Icon(
                 imageVector = Icons.Rounded.ChevronRight,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-                modifier = Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                modifier = Modifier.size(19.dp),
             )
         }
     }

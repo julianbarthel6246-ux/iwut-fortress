@@ -24,7 +24,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
@@ -32,18 +31,13 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -74,7 +68,10 @@ import dev.iwut.fortress.data.toCourseItem
 import dev.iwut.fortress.notification.CampusTime
 import dev.iwut.fortress.qr.QrCodec
 import dev.iwut.fortress.sandbox.IsolatedShareResult
+import dev.iwut.fortress.ui.components.AppleConfirmSheet
+import dev.iwut.fortress.ui.components.FortressBottomSheet
 import dev.iwut.fortress.ui.components.QrSharePreviewContent
+import dev.iwut.fortress.ui.components.bounceClickable
 import dev.iwut.fortress.ui.parsePaletteColor
 import dev.iwut.fortress.ui.parsePaletteOverridesJson
 import dev.iwut.fortress.util.runCatchingCancellable
@@ -86,19 +83,18 @@ import java.io.File
 import java.io.FileOutputStream
 
 private val OVERRIDE_COLOR_SWATCHES = listOf(
-    "#5B9BD5",
-    "#70AD47",
-    "#ED7D31",
-    "#A855F7",
-    "#EC4899",
+    "#007AFF",
+    "#34C759",
+    "#FF9500",
+    "#AF52DE",
+    "#FF2D55",
     "#14B8A6",
     "#F59E0B",
-    "#6366F1",
-    "#EF4444",
+    "#5856D6",
+    "#FF3B30",
     "#64748B",
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CourseDetailBottomSheet(
     cluster: CourseSlotCluster,
@@ -123,95 +119,157 @@ fun CourseDetailBottomSheet(
         selectedPalette?.let { parsePaletteOverridesJson(it.overridesJson)[activeCourse.name] }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        containerColor = MaterialTheme.colorScheme.surface,
+    val deleteTarget = confirmDeleteTarget
+    if (deleteTarget != null) {
+        val (targetName, targetSource) = deleteTarget
+        val deleteMessage = when (targetSource) {
+            CourseSource.MANUAL -> "将移除《$targetName》的手动时段记录，是否继续？"
+            CourseSource.LAB -> "将移除《$targetName》的实验本地记录（下次同步会重新导入）。"
+            else -> "将移除《$targetName》的本地记录（下次同步会重新导入）。"
+        }
+        AppleConfirmSheet(
+            title = "删除课程",
+            description = deleteMessage,
+            confirmText = "删除",
+            destructive = true,
+            onDismiss = { confirmDeleteTarget = null },
+            onConfirm = {
+                confirmDeleteTarget = null
+                onDeleteCourse(targetName, targetSource)
+                onDismiss()
+            },
+        )
+    } else {
+    FortressBottomSheet(
+        title = activeCourse.name,
+        onDismiss = onDismiss,
+        scrollable = true,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            if (cluster.courses.size > 1) {
-                Text(
-                    text = "该时段有 ${cluster.courses.size} 门重叠课程",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.error,
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    cluster.courses.forEachIndexed { idx, item ->
-                        FilterChip(
-                            selected = idx == safeIndex,
-                            onClick = { selectedIdx = idx },
-                            label = { Text(item.name, maxLines = 1) },
-                        )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = activeCourse.name,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = when (activeCourse.source) {
-                            CourseSource.LAB -> "来源：实验教学系统"
-                            CourseSource.MANUAL -> "来源：手动添加 / 导入"
-                            else -> "来源：教务课表同步"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                IconButton(
-                    onClick = { onShareCourse(activeCourse.name, activeCourse.teacher, matchingSlots) },
-                ) {
-                    Icon(Icons.Rounded.QrCode2, contentDescription = "生成分享二维码")
-                }
-            }
-
-            DetailInfoRow("教室", activeCourse.room.ifBlank { "未填写" })
-            DetailInfoRow("教师", activeCourse.teacher.ifBlank { "未填写" })
-            val timeRange = CampusTime.resolveCourseTimes(activeCourse)
-                ?.let { "${it.first} - ${it.second}" }
-                .orEmpty()
-            DetailInfoRow(
-                "时间",
-                "${CampusTime.dayLabel(activeCourse.dayOfWeek)} " +
-                    "第${activeCourse.sectionStart}-${activeCourse.sectionEnd}节" +
-                    if (timeRange.isNotEmpty()) " ($timeRange)" else "",
+        if (cluster.courses.size > 1) {
+            Text(
+                text = "该时段有 ${cluster.courses.size} 门重叠课程",
+                fontSize = 12.5.sp,
+                color = MaterialTheme.colorScheme.error,
+                fontWeight = FontWeight.Medium,
             )
-            DetailInfoRow("周次", "第 ${activeCourse.weekStart}-${activeCourse.weekEnd} 周")
-            activeCourse.seat?.let { seat ->
-                DetailInfoRow("实验座位", "${seat} 号")
-            }
-            activeCourse.note?.takeIf { it.isNotBlank() }?.let { note ->
-                DetailInfoRow("备注", note)
-            }
-
-            HorizontalDivider()
-
-            Text("单课颜色覆盖", style = MaterialTheme.typography.labelLarge)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                cluster.courses.forEachIndexed { idx, item ->
+                    FilterChip(
+                        selected = idx == safeIndex,
+                        onClick = { selectedIdx = idx },
+                        label = { Text(item.name, maxLines = 1, softWrap = false) },
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = when (activeCourse.source) {
+                    CourseSource.LAB -> "实验教学课程"
+                    CourseSource.MANUAL -> "手动添加 / 导入"
+                    else -> "教务课表同步"
+                },
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier.bounceClickable(scaleDown = 0.9f) {
+                    onShareCourse(activeCourse.name, activeCourse.teacher, matchingSlots)
+                },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.QrCode2,
+                        contentDescription = "分享课程",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "分享",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.background.copy(alpha = 0.7f),
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DetailInfoRow("教室", activeCourse.room.ifBlank { "未填写" })
+                DetailInfoRow("教师", activeCourse.teacher.ifBlank { "未填写" })
+                val timeRange = CampusTime.resolveCourseTimes(activeCourse)
+                    ?.let { "${it.first} - ${it.second}" }
+                    .orEmpty()
+                DetailInfoRow(
+                    "时间",
+                    "${CampusTime.dayLabel(activeCourse.dayOfWeek)} " +
+                        "第${activeCourse.sectionStart}-${activeCourse.sectionEnd}节" +
+                        if (timeRange.isNotEmpty()) " ($timeRange)" else "",
+                )
+                DetailInfoRow("周次", "第 ${activeCourse.weekStart}-${activeCourse.weekEnd} 周")
+                activeCourse.seat?.let { seat ->
+                    DetailInfoRow("座位", "${seat} 号")
+                }
+                activeCourse.note?.takeIf { it.isNotBlank() }?.let { note ->
+                    DetailInfoRow("备注", note)
+                }
+            }
+        }
+
+        HorizontalDivider(
+            thickness = 0.5.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+        )
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "自定义课程颜色",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                if (currentOverride != null) {
+                    TextButton(onClick = { onColorOverride(activeCourse.name, null) }) {
+                        Text("恢复默认", fontSize = 13.sp, maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 OVERRIDE_COLOR_SWATCHES.forEach { hex ->
@@ -219,88 +277,56 @@ fun CourseDetailBottomSheet(
                     val isSelected = currentOverride.equals(hex, ignoreCase = true)
                     Box(
                         modifier = Modifier
-                            .size(30.dp)
+                            .size(32.dp)
                             .clip(CircleShape)
                             .background(swatchColor)
                             .border(
-                                width = if (isSelected) 2.5.dp else 1.dp,
-                                color = if (isSelected) {
-                                    MaterialTheme.colorScheme.onSurface
-                                } else {
-                                    Color.Transparent
-                                },
+                                width = if (isSelected) 2.5.dp else 0.dp,
+                                color = if (isSelected) MaterialTheme.colorScheme.onSurface else Color.Transparent,
                                 shape = CircleShape,
                             )
-                            .clickable { onColorOverride(activeCourse.name, hex) },
+                            .bounceClickable(scaleDown = 0.88f) { onColorOverride(activeCourse.name, hex) },
                     )
                 }
-                TextButton(onClick = { onColorOverride(activeCourse.name, null) }) {
-                    Text("恢复默认")
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (isManual) {
+                OutlinedButton(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    onClick = {
+                        onDismiss()
+                        onEditCourse(activeCourse.name, matchingSlots)
+                    },
+                ) {
+                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("编辑", maxLines = 1, softWrap = false)
                 }
             }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            OutlinedButton(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(46.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = MaterialTheme.colorScheme.error,
+                ),
+                onClick = { confirmDeleteTarget = activeCourse.name to activeCourse.source },
             ) {
-                if (isManual) {
-                    OutlinedButton(
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            onDismiss()
-                            onEditCourse(activeCourse.name, matchingSlots)
-                        },
-                    ) {
-                        Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("编辑")
-                    }
-                }
-                OutlinedButton(
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = MaterialTheme.colorScheme.error,
-                    ),
-                    onClick = { confirmDeleteTarget = activeCourse.name to activeCourse.source },
-                ) {
-                    Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(if (isManual) "删除" else "移除本地记录")
-                }
+                Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(5.dp))
+                Text(if (isManual) "删除课程" else "移除记录", maxLines = 1, softWrap = false)
             }
         }
     }
-
-    confirmDeleteTarget?.let { (targetName, targetSource) ->
-        val deleteMessage = when (targetSource) {
-            CourseSource.MANUAL -> "将移除《$targetName》的手动时段记录，是否继续？"
-            CourseSource.LAB -> "将移除《$targetName》的实验教学本地时段记录（下次同步会重新导入），是否继续？"
-            else -> "将移除《$targetName》的教务课表本地时段记录（下次同步会重新导入），是否继续？"
-        }
-        AlertDialog(
-            onDismissRequest = { confirmDeleteTarget = null },
-            title = { Text("确认删除课程") },
-            text = { Text(deleteMessage) },
-            confirmButton = {
-                Button(
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                    ),
-                    onClick = {
-                        confirmDeleteTarget = null
-                        onDeleteCourse(targetName, targetSource)
-                        onDismiss()
-                    },
-                ) {
-                    Text("删除")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmDeleteTarget = null }) {
-                    Text("取消")
-                }
-            },
-        )
     }
 }
 
@@ -312,19 +338,21 @@ private fun DetailInfoRow(label: String, value: String) {
     ) {
         Text(
             text = label,
-            modifier = Modifier.width(64.dp),
-            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.width(44.dp),
+            fontSize = 13.5.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
         )
         Text(
             text = value,
-            style = MaterialTheme.typography.bodyMedium,
+            fontSize = 13.5.sp,
+            color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f),
         )
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CourseQrShareSheet(
     courseName: String,
@@ -352,47 +380,33 @@ fun CourseQrShareSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        containerColor = MaterialTheme.colorScheme.surface,
+    FortressBottomSheet(
+        title = "分享《$courseName》",
+        onDismiss = onDismiss,
+        scrollable = true,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp)
-                .padding(bottom = 28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                text = "分享《$courseName》",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
-            )
-
-            QrSharePreviewContent(
-                shareState = shareState,
-                contentDescription = "课程分享二维码",
-                clipboardLabel = "课程分享",
-                helperText = "扫码或打开分享链接即可预览导入",
-                errorFallback = "无法生成分享二维码：课程数据超出 QR 容量限制",
-                extraAction = { shareUrl, bitmap ->
-                    Button(
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            scope.launch {
-                                shareQrBitmap(context, courseName, shareUrl, bitmap)
-                            }
-                        },
-                    ) {
-                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("分享图片")
-                    }
-                },
-            )
-        }
+        QrSharePreviewContent(
+            shareState = shareState,
+            contentDescription = "课程分享二维码",
+            clipboardLabel = "课程分享",
+            helperText = "扫码或打开分享链接即可预览导入",
+            errorFallback = "无法生成分享二维码：课程数据超出容量限制",
+            extraAction = { shareUrl, bitmap ->
+                Button(
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    onClick = {
+                        scope.launch {
+                            shareQrBitmap(context, courseName, shareUrl, bitmap)
+                        }
+                    },
+                ) {
+                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("分享图片", maxLines = 1, softWrap = false)
+                }
+            },
+        )
     }
 }
 
@@ -486,215 +500,240 @@ fun ManualCourseEditorDialog(
     }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (initialCourseName == null) "手动添加课程" else "编辑课程") },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+    FortressBottomSheet(
+        title = if (initialCourseName == null) "添加课程" else "编辑课程",
+        onDismiss = onDismiss,
+        scrollable = true,
+    ) {
+        OutlinedTextField(
+            value = courseName,
+            onValueChange = { courseName = it },
+            label = { Text("课程名称") },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = teacher,
+            onValueChange = { teacher = it },
+            label = { Text("教师（选填）") },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        drafts.forEachIndexed { idx, draft ->
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.background.copy(alpha = 0.72f),
             ) {
-                OutlinedTextField(
-                    value = courseName,
-                    onValueChange = { courseName = it },
-                    label = { Text("课程名称") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = teacher,
-                    onValueChange = { teacher = it },
-                    label = { Text("教师（可选）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                drafts.forEachIndexed { idx, draft ->
-                    Card(
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                        ),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                        Text(
+                            text = "时间段 ${idx + 1}",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (drafts.size > 1) {
+                            IconButton(
+                                onClick = { drafts = drafts.filterNot { it.id == draft.id } },
+                                modifier = Modifier.size(28.dp),
                             ) {
-                                Text("时间段 ${idx + 1}", style = MaterialTheme.typography.labelLarge)
-                                if (drafts.size > 1) {
-                                    IconButton(
-                                        onClick = { drafts = drafts.filterNot { it.id == draft.id } },
-                                        modifier = Modifier.size(28.dp),
-                                    ) {
-                                        Icon(Icons.Rounded.Close, contentDescription = "移除时段", modifier = Modifier.size(16.dp))
-                                    }
-                                }
-                            }
-
-                            OutlinedTextField(
-                                value = draft.room,
-                                onValueChange = { value ->
-                                    drafts = drafts.map { if (it.id == draft.id) it.copy(room = value) else it }
-                                },
-                                label = { Text("教室 / 地点") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                (1..7).forEach { day ->
-                                    FilterChip(
-                                        selected = draft.dayOfWeek == day,
-                                        onClick = {
-                                            drafts = drafts.map {
-                                                if (it.id == draft.id) it.copy(dayOfWeek = day) else it
-                                            }
-                                        },
-                                        label = { Text(CampusTime.dayLabel(day), fontSize = 11.sp) },
-                                    )
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                OutlinedTextField(
-                                    value = draft.weekStart,
-                                    onValueChange = { value ->
-                                        drafts = drafts.map { if (it.id == draft.id) it.copy(weekStart = value) else it }
-                                    },
-                                    label = { Text("起始周") },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    modifier = Modifier.weight(1f),
-                                )
-                                OutlinedTextField(
-                                    value = draft.weekEnd,
-                                    onValueChange = { value ->
-                                        drafts = drafts.map { if (it.id == draft.id) it.copy(weekEnd = value) else it }
-                                    },
-                                    label = { Text("结束周") },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilterChip(
-                                    selected = draft.timeMode == "sections",
-                                    onClick = {
-                                        drafts = drafts.map { if (it.id == draft.id) it.copy(timeMode = "sections") else it }
-                                    },
-                                    label = { Text("按节次") },
-                                )
-                                FilterChip(
-                                    selected = draft.timeMode == "time",
-                                    onClick = {
-                                        drafts = drafts.map { if (it.id == draft.id) it.copy(timeMode = "time") else it }
-                                    },
-                                    label = { Text("按时间 HH:mm") },
-                                )
-                            }
-
-                            if (draft.timeMode == "sections") {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    OutlinedTextField(
-                                        value = draft.sectionStart,
-                                        onValueChange = { value ->
-                                            drafts = drafts.map {
-                                                if (it.id == draft.id) it.copy(sectionStart = value) else it
-                                            }
-                                        },
-                                        label = { Text("开始节(1-16)") },
-                                        singleLine = true,
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    OutlinedTextField(
-                                        value = draft.sectionEnd,
-                                        onValueChange = { value ->
-                                            drafts = drafts.map {
-                                                if (it.id == draft.id) it.copy(sectionEnd = value) else it
-                                            }
-                                        },
-                                        label = { Text("结束节(1-16)") },
-                                        singleLine = true,
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                            } else {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    OutlinedTextField(
-                                        value = draft.startTime,
-                                        onValueChange = { value ->
-                                            drafts = drafts.map {
-                                                if (it.id == draft.id) it.copy(startTime = value) else it
-                                            }
-                                        },
-                                        label = { Text("开始 HH:mm") },
-                                        singleLine = true,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    OutlinedTextField(
-                                        value = draft.endTime,
-                                        onValueChange = { value ->
-                                            drafts = drafts.map {
-                                                if (it.id == draft.id) it.copy(endTime = value) else it
-                                            }
-                                        },
-                                        label = { Text("结束 HH:mm") },
-                                        singleLine = true,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
+                                Icon(Icons.Rounded.Close, contentDescription = "移除时段", modifier = Modifier.size(16.dp))
                             }
                         }
                     }
-                }
 
-                OutlinedButton(
-                    onClick = {
-                        drafts = drafts + ManualSlotDraft(
-                            id = nextDraftId++,
-                            weekStart = defaultWeek.coerceIn(1, CampusTime.MAX_WEEK).toString(),
-                            weekEnd = CampusTime.MAX_WEEK.toString(),
+                    OutlinedTextField(
+                        value = draft.room,
+                        onValueChange = { value ->
+                            drafts = drafts.map { if (it.id == draft.id) it.copy(room = value) else it }
+                        },
+                        label = { Text("教室 / 地点") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        (1..7).forEach { day ->
+                            FilterChip(
+                                selected = draft.dayOfWeek == day,
+                                onClick = {
+                                    drafts = drafts.map {
+                                        if (it.id == draft.id) it.copy(dayOfWeek = day) else it
+                                    }
+                                },
+                                label = { Text(CampusTime.dayLabel(day), fontSize = 12.sp, maxLines = 1, softWrap = false) },
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = draft.weekStart,
+                            onValueChange = { value ->
+                                drafts = drafts.map { if (it.id == draft.id) it.copy(weekStart = value) else it }
+                            },
+                            label = { Text("开始周") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
                         )
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("添加时间段")
-                }
+                        OutlinedTextField(
+                            value = draft.weekEnd,
+                            onValueChange = { value ->
+                                drafts = drafts.map { if (it.id == draft.id) it.copy(weekEnd = value) else it }
+                            },
+                            label = { Text("结束周") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
 
-                errorMessage?.let { msg ->
-                    Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = draft.timeMode == "sections",
+                            onClick = {
+                                drafts = drafts.map { if (it.id == draft.id) it.copy(timeMode = "sections") else it }
+                            },
+                            label = { Text("按节次", maxLines = 1, softWrap = false) },
+                        )
+                        FilterChip(
+                            selected = draft.timeMode == "time",
+                            onClick = {
+                                drafts = drafts.map { if (it.id == draft.id) it.copy(timeMode = "time") else it }
+                            },
+                            label = { Text("按时间", maxLines = 1, softWrap = false) },
+                        )
+                    }
+
+                    if (draft.timeMode == "sections") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = draft.sectionStart,
+                                onValueChange = { value ->
+                                    drafts = drafts.map {
+                                        if (it.id == draft.id) it.copy(sectionStart = value) else it
+                                    }
+                                },
+                                label = { Text("开始节") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedTextField(
+                                value = draft.sectionEnd,
+                                onValueChange = { value ->
+                                    drafts = drafts.map {
+                                        if (it.id == draft.id) it.copy(sectionEnd = value) else it
+                                    }
+                                },
+                                label = { Text("结束节") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = draft.startTime,
+                                onValueChange = { value ->
+                                    drafts = drafts.map {
+                                        if (it.id == draft.id) it.copy(startTime = value) else it
+                                    }
+                                },
+                                label = { Text("开始时间") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedTextField(
+                                value = draft.endTime,
+                                onValueChange = { value ->
+                                    drafts = drafts.map {
+                                        if (it.id == draft.id) it.copy(endTime = value) else it
+                                    }
+                                },
+                                label = { Text("结束时间") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
                 }
             }
-        },
-        confirmButton = {
+        }
+
+        OutlinedButton(
+            onClick = {
+                drafts = drafts + ManualSlotDraft(
+                    id = nextDraftId++,
+                    weekStart = defaultWeek.coerceIn(1, CampusTime.MAX_WEEK).toString(),
+                    weekEnd = CampusTime.MAX_WEEK.toString(),
+                )
+            },
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(44.dp),
+        ) {
+            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("添加时间段", maxLines = 1, softWrap = false)
+        }
+
+        errorMessage?.let { msg ->
+            Text(msg, fontSize = 12.5.sp, color = MaterialTheme.colorScheme.error)
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OutlinedButton(
+                onClick = onDismiss,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp),
+            ) {
+                Text("取消", maxLines = 1, softWrap = false)
+            }
             Button(
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp),
                 onClick = {
                     val trimmedName = courseName.trim()
                     if (trimmedName.isEmpty()) {
@@ -712,7 +751,7 @@ fun ManualCourseEditorDialog(
                         if (d.timeMode == "time") {
                             val range = deriveSectionRangeForTime(d.startTime, d.endTime)
                             if (range == null) {
-                                errorMessage = "时间段 ${idx + 1} 的 HH:mm 时间无效或结束早于开始"
+                                errorMessage = "时间段 ${idx + 1} 的时间无效（格式 HH:mm）"
                                 return@Button
                             }
                             built += CourseEntity(
@@ -758,16 +797,12 @@ fun ManualCourseEditorDialog(
                     onSave(initialCourseName, built)
                 },
             ) {
-                Text("保存")
+                Text("保存", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
-        },
-    )
+        }
+    }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WeekPickerBottomSheet(
     selectedWeek: Int,
@@ -776,73 +811,73 @@ fun WeekPickerBottomSheet(
     onJumpToCurrent: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        containerColor = MaterialTheme.colorScheme.surface,
+    FortressBottomSheet(
+        title = "选择周次",
+        onDismiss = onDismiss,
+        scrollable = false,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("选择周次", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = "当前第 $currentActualWeek 周",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (selectedWeek != currentActualWeek) {
                 TextButton(
                     onClick = {
                         onJumpToCurrent()
                         onDismiss()
                     },
                 ) {
-                    Text("回到本周（第${currentActualWeek}周）")
+                    Text("回到本周", maxLines = 1, softWrap = false)
                 }
             }
+        }
 
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(5),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(260.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items((1..CampusTime.MAX_WEEK).toList()) { week ->
-                    val isSelected = week == selectedWeek
-                    val isCurrent = week == currentActualWeek
-                    val container = when {
-                        isSelected -> MaterialTheme.colorScheme.primary
-                        isCurrent -> MaterialTheme.colorScheme.primaryContainer
-                        else -> MaterialTheme.colorScheme.surfaceVariant
-                    }
-                    val content = when {
-                        isSelected -> MaterialTheme.colorScheme.onPrimary
-                        isCurrent -> MaterialTheme.colorScheme.onPrimaryContainer
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    }
-                    Surface(
-                        color = container,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .height(44.dp)
-                            .clickable {
-                                onSelectWeek(week)
-                                onDismiss()
-                            },
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = "第${week}周",
-                                color = content,
-                                fontSize = 12.sp,
-                                fontWeight = if (isSelected || isCurrent) FontWeight.Bold else FontWeight.Normal,
-                            )
-                        }
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(5),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(276.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items((1..CampusTime.MAX_WEEK).toList()) { week ->
+                val isSelected = week == selectedWeek
+                val isCurrent = week == currentActualWeek
+                val container = when {
+                    isSelected -> MaterialTheme.colorScheme.primary
+                    isCurrent -> MaterialTheme.colorScheme.primaryContainer
+                    else -> MaterialTheme.colorScheme.background
+                }
+                val content = when {
+                    isSelected -> Color.White
+                    isCurrent -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.onSurface
+                }
+                Surface(
+                    color = container,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .height(46.dp)
+                        .bounceClickable(scaleDown = 0.9f) {
+                            onSelectWeek(week)
+                            onDismiss()
+                        },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "第${week}周",
+                            color = content,
+                            fontSize = 12.5.sp,
+                            fontWeight = if (isSelected || isCurrent) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
             }
@@ -856,76 +891,126 @@ fun ShareImportPreviewDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                when (result) {
-                    is IsolatedShareResult.Course -> "确认导入分享课程"
-                    is IsolatedShareResult.Palette -> "确认导入配色方案"
-                    is IsolatedShareResult.Error -> "分享内容无法解析"
-                },
-            )
+    FortressBottomSheet(
+        title = when (result) {
+            is IsolatedShareResult.Course -> "导入分享课程"
+            is IsolatedShareResult.Palette -> "导入配色方案"
+            is IsolatedShareResult.Error -> "无法识别分享内容"
         },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                when (result) {
-                    is IsolatedShareResult.Course -> {
-                        Text("课程：${result.payload.name}", fontWeight = FontWeight.SemiBold)
-                        if (result.payload.teacher.isNotBlank()) {
-                            Text("教师：${result.payload.teacher}")
-                        }
+        onDismiss = onDismiss,
+        scrollable = true,
+    ) {
+        when (result) {
+            is IsolatedShareResult.Course -> {
+                Text(
+                    text = result.payload.name,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (result.payload.teacher.isNotBlank()) {
+                    Text(
+                        text = "教师：${result.payload.teacher}",
+                        fontSize = 13.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.background.copy(alpha = 0.72f),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         result.payload.slots.take(6).forEach { slot ->
                             Text(
                                 text = "• ${CampusTime.dayLabel(slot.dayOfWeek.toInt())} " +
                                     "第${slot.sectionStart}-${slot.sectionEnd}节 · " +
                                     "${slot.weekStart}-${slot.weekEnd}周 ${slot.room}",
-                                style = MaterialTheme.typography.bodySmall,
+                                fontSize = 13.sp,
+                            )
+                        }
+                        if (result.payload.slots.size > 6) {
+                            Text(
+                                text = "…等共 ${result.payload.slots.size} 个时段",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
-                    is IsolatedShareResult.Palette -> {
-                        Text("方案名：${result.payload.name}", fontWeight = FontWeight.SemiBold)
-                        Text("包含 ${result.payload.colors.size} 个主色 · ${result.payload.overrides.size} 条单课覆盖")
-                        Row(
+                }
+            }
+            is IsolatedShareResult.Palette -> {
+                Text(
+                    text = result.payload.name,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "包含 ${result.payload.colors.size} 个颜色 · ${result.payload.overrides.size} 条单课颜色",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    result.payload.colors.forEach { raw ->
+                        Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            result.payload.colors.forEach { raw ->
-                                Box(
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .clip(CircleShape)
-                                        .background(parsePaletteColor(raw) ?: Color.Gray),
-                                )
-                            }
-                        }
-                    }
-                    is IsolatedShareResult.Error -> {
-                        Text(result.reason, color = MaterialTheme.colorScheme.error)
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(parsePaletteColor(raw) ?: Color.Gray),
+                        )
                     }
                 }
             }
-        },
-        confirmButton = {
-            if (result !is IsolatedShareResult.Error) {
-                Button(onClick = onConfirm) {
-                    Text("确认导入")
+            is IsolatedShareResult.Error -> {
+                Text(
+                    text = result.reason,
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+
+        if (result !is IsolatedShareResult.Error) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    onClick = onDismiss,
+                ) {
+                    Text("取消", maxLines = 1, softWrap = false)
                 }
-            } else {
-                Button(onClick = onDismiss) {
-                    Text("知道了")
+                Button(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    onClick = onConfirm,
+                ) {
+                    Text("确认导入", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                 }
             }
-        },
-        dismissButton = {
-            if (result !is IsolatedShareResult.Error) {
-                TextButton(onClick = onDismiss) {
-                    Text("取消")
-                }
+        } else {
+            Button(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                shape = RoundedCornerShape(14.dp),
+                onClick = onDismiss,
+            ) {
+                Text("知道了", maxLines = 1, softWrap = false)
             }
-        },
-    )
+        }
+    }
 }

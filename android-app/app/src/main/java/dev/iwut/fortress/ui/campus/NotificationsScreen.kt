@@ -7,29 +7,26 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DoneAll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,9 +36,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.iwut.fortress.data.AcademicNotificationEntity
 import dev.iwut.fortress.notification.CampusTime
+import dev.iwut.fortress.ui.components.AppleConfirmSheet
+import dev.iwut.fortress.ui.components.AppleSubScreenScaffold
+import dev.iwut.fortress.ui.components.bounceClickable
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
@@ -50,7 +51,6 @@ import java.time.format.DateTimeFormatter
 private val NOTICE_TIME_FORMATTER: DateTimeFormatter =
     DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NotificationsScreen(
     notifications: List<AcademicNotificationEntity>,
@@ -61,33 +61,52 @@ fun NotificationsScreen(
     modifier: Modifier = Modifier,
 ) {
     var confirmClear by remember { mutableStateOf(false) }
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+    AppleSubScreenScaffold(
+        title = "课表异动通知",
+        onBack = onBack,
+        modifier = modifier,
+        actions = {
+            if (notifications.any { !it.isRead }) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .bounceClickable(scaleDown = 0.88f, onClick = onMarkAllRead),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.DoneAll,
+                            contentDescription = "全部已读",
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                }
+            }
+            if (notifications.isNotEmpty()) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier
+                        .padding(start = 4.dp)
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .bounceClickable(scaleDown = 0.88f) { confirmClear = true },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = "清空通知",
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                }
+            }
+        },
     ) {
-        TopAppBar(
-            navigationIcon = {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
-                }
-            },
-            title = { Text("课表异动通知") },
-            actions = {
-                if (notifications.any { !it.isRead }) {
-                    IconButton(onClick = onMarkAllRead) {
-                        Icon(Icons.Rounded.DoneAll, contentDescription = "全部已读")
-                    }
-                }
-                if (notifications.isNotEmpty()) {
-                    IconButton(onClick = { confirmClear = true }) {
-                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "清空通知")
-                    }
-                }
-            },
-        )
-
         if (notifications.isEmpty()) {
             Box(
                 modifier = Modifier
@@ -103,10 +122,13 @@ fun NotificationsScreen(
             }
         } else {
             LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .navigationBarsPadding(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 12.dp,
+                    bottom = navBarBottom + 24.dp,
+                ),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(notifications, key = { it.id }) { notice ->
@@ -124,27 +146,15 @@ fun NotificationsScreen(
     }
 
     if (confirmClear) {
-        AlertDialog(
-            onDismissRequest = { confirmClear = false },
-            title = { Text("清空全部通知") },
-            text = { Text("确定要删除所有本地课表异动通知记录吗？") },
-            dismissButton = {
-                TextButton(onClick = { confirmClear = false }) {
-                    Text("取消")
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        confirmClear = false
-                        onClearAll()
-                    },
-                    colors = ButtonDefaults.textButtonColors(
-                        contentColor = MaterialTheme.colorScheme.error,
-                    ),
-                ) {
-                    Text("清空")
-                }
+        AppleConfirmSheet(
+            title = "清空全部通知",
+            description = "确定要删除所有本地课表异动通知记录吗？",
+            confirmText = "清空",
+            destructive = true,
+            onDismiss = { confirmClear = false },
+            onConfirm = {
+                confirmClear = false
+                onClearAll()
             },
         )
     }
@@ -166,6 +176,7 @@ private fun NotificationCard(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
             containerColor = if (notice.isRead) {
                 MaterialTheme.colorScheme.surface
@@ -188,7 +199,9 @@ private fun NotificationCard(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 10.dp),
                 ) {
                     if (!notice.isRead) {
                         Box(
@@ -202,12 +215,16 @@ private fun NotificationCard(
                         text = notice.courseName.ifBlank { "课表变动" },
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = if (notice.isRead) FontWeight.Medium else FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Text(
                     text = timeText,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
             Text(

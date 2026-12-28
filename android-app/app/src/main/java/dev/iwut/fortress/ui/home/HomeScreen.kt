@@ -9,17 +9,18 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -52,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -63,6 +65,8 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -255,7 +259,9 @@ fun HomeScreen(
             )
         }
 
-        // Today / Tomorrow animated underline tab header
+        // Today / Tomorrow animated underline tab header (measured widths, zero wrapping)
+        val density = LocalDensity.current
+        val navBarBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -265,52 +271,62 @@ fun HomeScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             val tabLabels = listOf(
-                "今日 (${todayCourses.size})",
-                "明日 (${tomorrowCourses.size})",
+                "今日 ${todayCourses.size}",
+                "明日 ${tomorrowCourses.size}",
             )
             val progress = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
                 .coerceIn(0f, 1f)
+            var tab0WidthPx by remember { mutableIntStateOf(0) }
+            var tab1WidthPx by remember { mutableIntStateOf(0) }
+            val gapPx = with(density) { 20.dp.toPx() }
+            val indicatorPx = with(density) { 30.dp.toPx() }
 
-            BoxWithConstraints(modifier = Modifier.width(176.dp)) {
-                val tabWidth = maxWidth / 2
-                val indicatorWidth = 36.dp
-                val indicatorOffset = (tabWidth - indicatorWidth) / 2 + tabWidth * progress
-
-                Column {
-                    Row(modifier = Modifier.fillMaxWidth()) {
-                        tabLabels.forEachIndexed { index, title ->
-                            val isSelected = pagerState.currentPage == index
-                            val textColor by animateColorAsState(
-                                targetValue = if (isSelected) {
-                                    MaterialTheme.colorScheme.onBackground
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                animationSpec = tween(durationMillis = 180),
-                                label = "homeTabTextColor",
+            Column {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                ) {
+                    tabLabels.forEachIndexed { index, title ->
+                        val isSelected = pagerState.currentPage == index
+                        val textColor by animateColorAsState(
+                            targetValue = if (isSelected) {
+                                MaterialTheme.colorScheme.onBackground
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            animationSpec = tween(durationMillis = 180),
+                            label = "homeTabTextColor",
+                        )
+                        Box(
+                            modifier = Modifier
+                                .onSizeChanged { size ->
+                                    if (index == 0) tab0WidthPx = size.width else tab1WidthPx = size.width
+                                }
+                                .bounceClickable(scaleDown = 0.94f) {
+                                    scope.launch { pagerState.animateScrollToPage(index) }
+                                }
+                                .padding(vertical = 7.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = title,
+                                fontSize = 15.5.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = textColor,
+                                maxLines = 1,
+                                softWrap = false,
                             )
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .bounceClickable(scaleDown = 0.95f) {
-                                        scope.launch { pagerState.animateScrollToPage(index) }
-                                    }
-                                    .padding(vertical = 8.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = title,
-                                    fontSize = 15.sp,
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = textColor,
-                                )
-                            }
                         }
                     }
+                }
+                val startOffset = (tab0WidthPx - indicatorPx) / 2f
+                val endOffset = tab0WidthPx + gapPx + (tab1WidthPx - indicatorPx) / 2f
+                val interpolatedX = startOffset + (endOffset - startOffset) * progress
+                if (tab0WidthPx > 0) {
                     Box(
                         modifier = Modifier
-                            .offset { IntOffset(x = indicatorOffset.roundToPx(), y = 0) }
-                            .width(indicatorWidth)
+                            .offset { IntOffset(x = interpolatedX.toInt().coerceAtLeast(0), y = 0) }
+                            .width(30.dp)
                             .height(3.dp)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.primary),
@@ -327,9 +343,11 @@ fun HomeScreen(
             ) {
                 Text(
                     text = "完整课表",
-                    fontSize = 13.sp,
+                    fontSize = 13.5.sp,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    softWrap = false,
                 )
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
@@ -354,14 +372,12 @@ fun HomeScreen(
             }
 
             LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .navigationBarsPadding(),
+                modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     start = 20.dp,
                     end = 20.dp,
                     top = 10.dp,
-                    bottom = FLOATING_NAV_BAR_CLEARANCE + 24.dp,
+                    bottom = navBarBottomPadding + FLOATING_NAV_BAR_CLEARANCE + 24.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -452,6 +468,8 @@ private fun NotificationBellAction(
                     color = pillFg,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
         }
@@ -565,6 +583,8 @@ private fun UpcomingExamBanner(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = accent,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                         )
                     }
@@ -609,13 +629,13 @@ private fun HomeCourseCard(
         modifier = Modifier
             .fillMaxWidth()
             .graphicsLayer { alpha = if (isFinished) 0.55f else 1f }
+            .bounceClickable(scaleDown = 0.97f, onClick = onClick)
             .shadow(
                 elevation = if (isFinished) 0.dp else 4.dp,
                 shape = RoundedCornerShape(16.dp),
                 ambientColor = shadowColor,
                 spotColor = shadowColor,
-            )
-            .bounceClickable(scaleDown = 0.97f, onClick = onClick),
+            ),
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(
@@ -673,6 +693,8 @@ private fun HomeCourseCard(
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = Color(0xFFAF52DE),
+                                    maxLines = 1,
+                                    softWrap = false,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
                                 )
                             }
@@ -694,6 +716,8 @@ private fun HomeCourseCard(
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = badgeColor,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
                             )
                         }

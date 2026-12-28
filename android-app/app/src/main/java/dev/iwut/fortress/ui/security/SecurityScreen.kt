@@ -11,22 +11,25 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Badge
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Fingerprint
@@ -40,20 +43,20 @@ import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Wifi
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -67,6 +70,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -80,7 +84,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.iwut.fortress.data.UserProfileEntity
 import dev.iwut.fortress.security.StrongBoxVault
 import dev.iwut.fortress.security.withEncodedCredentials
+import dev.iwut.fortress.ui.components.AppleConfirmSheet
 import dev.iwut.fortress.ui.components.FLOATING_NAV_BAR_CLEARANCE
+import dev.iwut.fortress.ui.components.FortressBottomSheet
 import dev.iwut.fortress.ui.components.MenuDivider
 import dev.iwut.fortress.ui.components.MenuGroup
 import dev.iwut.fortress.ui.components.MenuItem
@@ -102,18 +108,34 @@ fun SecurityScreen(
     viewModel: SecurityViewModel,
     onToggleMaskIdentity: () -> Unit,
     onConnectWlan: () -> Unit,
-    onOpenTools: () -> Unit,
+    onOpenAppearance: () -> Unit,
+    onOpenReminders: () -> Unit,
+    onOpenCalendarWidget: () -> Unit,
     modifier: Modifier = Modifier,
     openCasDialogSignal: Int = 0,
     onConsumeOpenCasSignal: () -> Unit = {},
     openWlanDialogSignal: Int = 0,
     onConsumeOpenWlanSignal: () -> Unit = {},
+    onHeroVisibilityChanged: (Boolean) -> Unit = {},
     onBeginPanicWipe: () -> Unit = viewModel::executePanicWipe,
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val listState = rememberLazyListState()
+    val heroThresholdPx = with(LocalDensity.current) { 96.dp.roundToPx() }
+    val heroAtTop by remember(listState, heroThresholdPx) {
+        derivedStateOf {
+            listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset < heroThresholdPx
+        }
+    }
+
+    LaunchedEffect(heroAtTop) {
+        onHeroVisibilityChanged(heroAtTop)
+    }
+
     var editingCredential by remember { mutableStateOf<CredentialTarget?>(null) }
     var clearingCredential by remember { mutableStateOf<CredentialTarget?>(null) }
-    var showPanicWipeDialog by remember { mutableStateOf(false) }
+    var showPanicWipeSheet by remember { mutableStateOf(false) }
     var activePrompt by remember { mutableStateOf<BiometricPrompt?>(null) }
 
     LaunchedEffect(openCasDialogSignal) {
@@ -176,18 +198,21 @@ fun SecurityScreen(
                 activePrompt = null
                 viewModel.enableBiometricLock(authedCipher)
             },
-            onError = viewModel::showError,
+            onError = { msg ->
+                activePrompt = null
+                viewModel.showError(msg)
+            },
         )
     }
 
     LazyColumn(
+        state = listState,
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .navigationBarsPadding(),
-        contentPadding = PaddingValues(bottom = FLOATING_NAV_BAR_CLEARANCE + 24.dp),
+            .background(MaterialTheme.colorScheme.background),
+        contentPadding = PaddingValues(bottom = navBarBottom + FLOATING_NAV_BAR_CLEARANCE + 24.dp),
     ) {
-        // Signature Blue-Indigo Gradient Hero Header (edge-to-edge under status bar)
+        // Signature Blue-Indigo Gradient Hero Header (zero overlapping negative offset below!)
         item(key = "profile-hero") {
             ProfileHeroHeader(
                 profile = uiState.profile,
@@ -198,14 +223,13 @@ fun SecurityScreen(
             )
         }
 
-        // Grouped iOS-style cards pulled slightly over the gradient fade
         item(key = "profile-content") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .offset(y = (-18).dp)
-                    .padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
                 val bannerMessage = uiState.errorMessage ?: uiState.feedbackMessage
                 if (bannerMessage != null) {
@@ -216,113 +240,8 @@ fun SecurityScreen(
                     )
                 }
 
-                // 工具
-                MenuGroup(title = "工具") {
-                    MenuItem(
-                        icon = Icons.Rounded.Wifi,
-                        iconBg = Color(0xFF007AFF),
-                        label = "校园网认证",
-                        subtitle = if (uiState.hasWlanCredentials) {
-                            "点击一键连接校园网"
-                        } else {
-                            "保存账号后可一键连接"
-                        },
-                        value = if (uiState.hasWlanCredentials) "已保存" else "未设置",
-                        onClick = {
-                            if (uiState.hasWlanCredentials) {
-                                onConnectWlan()
-                            } else {
-                                editingCredential = CredentialTarget.WLAN
-                            }
-                        },
-                    )
-                }
-
-                // 个性化
-                MenuGroup(title = "个性化") {
-                    MenuItem(
-                        icon = Icons.Rounded.Palette,
-                        iconBg = Color(0xFF5856D6),
-                        label = "外观与配色",
-                        subtitle = "主题配色、课表壁纸与卡片样式",
-                        onClick = onOpenTools,
-                    )
-                    MenuDivider()
-                    MenuItem(
-                        icon = Icons.Rounded.NotificationsActive,
-                        iconBg = Color(0xFF34C759),
-                        label = "提醒、勿扰与日历",
-                        subtitle = "上课提醒、自动勿扰、系统日历与小组件",
-                        onClick = onOpenTools,
-                    )
-                }
-
-                // 隐私与账号
-                MenuGroup(title = "隐私与账号") {
-                    MenuItem(
-                        icon = Icons.Rounded.Fingerprint,
-                        iconBg = Color(0xFFFF9500),
-                        label = "应用锁",
-                        subtitle = if (uiState.biometricLockEnabled || biometricSupported) {
-                            "生物识别解锁，切后台 1 分钟后自动锁定"
-                        } else {
-                            explainBiometricUnavailable(biometricAuthStatus)
-                        },
-                        enabled = uiState.biometricLockEnabled || biometricSupported,
-                        trailing = {
-                            Switch(
-                                checked = uiState.biometricLockEnabled,
-                                enabled = uiState.biometricLockEnabled || biometricSupported,
-                                onCheckedChange = { enable ->
-                                    if (enable) {
-                                        launchEnableBiometricPrompt()
-                                    } else {
-                                        viewModel.disableBiometricLock()
-                                    }
-                                },
-                            )
-                        },
-                    )
-                    MenuDivider()
-                    MenuItem(
-                        icon = Icons.Rounded.ScreenshotMonitor,
-                        iconBg = Color(0xFF0EA5E9),
-                        label = "防截屏保护",
-                        subtitle = "防止截屏、录屏及多任务预览",
-                        trailing = {
-                            Switch(
-                                checked = uiState.settings.flagSecureEnabled,
-                                onCheckedChange = viewModel::setFlagSecureEnabled,
-                            )
-                        },
-                    )
-                    MenuDivider()
-                    MenuItem(
-                        icon = Icons.Rounded.VisibilityOff,
-                        iconBg = Color(0xFF6366F1),
-                        label = "小组件隐藏详情",
-                        subtitle = "桌面小组件隐藏课程名称与教室",
-                        trailing = {
-                            Switch(
-                                checked = uiState.settings.widgetPrivacyMask,
-                                onCheckedChange = viewModel::setWidgetPrivacyMask,
-                            )
-                        },
-                    )
-                    MenuDivider()
-                    MenuItem(
-                        icon = Icons.Rounded.VerifiedUser,
-                        iconBg = Color(0xFF10B981),
-                        label = "严格证书校验",
-                        subtitle = "校内连接证书校验",
-                        trailing = {
-                            Switch(
-                                checked = uiState.settings.strictTlsPinning,
-                                onCheckedChange = viewModel::setStrictTlsPinning,
-                            )
-                        },
-                    )
-                    MenuDivider()
+                // 1. 账号与校园网
+                MenuGroup(title = "账号与校园网") {
                     MenuItem(
                         icon = Icons.Rounded.Badge,
                         iconBg = Color(0xFF007AFF),
@@ -343,16 +262,115 @@ fun SecurityScreen(
                         icon = Icons.Rounded.Wifi,
                         iconBg = Color(0xFF34C759),
                         label = "校园网账号",
-                        value = if (uiState.hasWlanCredentials) "已保存" else "未绑定",
+                        value = if (!uiState.hasWlanCredentials) "未绑定" else null,
+                        trailing = if (uiState.hasWlanCredentials) {
+                            {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color(0xFF34C759).copy(alpha = if (isDark) 0.22f else 0.14f),
+                                    modifier = Modifier.bounceClickable(scaleDown = 0.9f, onClick = onConnectWlan),
+                                ) {
+                                    Text(
+                                        text = "一键连接",
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isDark) Color(0xFF30D158) else Color(0xFF15803D),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    )
+                                }
+                            }
+                        } else {
+                            null
+                        },
                         onClick = { editingCredential = CredentialTarget.WLAN },
                     )
                 }
 
-                // 数据管理
-                MenuGroup(title = "数据管理") {
+                // 2. 个性化与提醒 (each row opens its own dedicated screen!)
+                MenuGroup(title = "个性化与提醒") {
+                    MenuItem(
+                        icon = Icons.Rounded.Palette,
+                        iconBg = Color(0xFF5856D6),
+                        label = "外观与配色",
+                        onClick = onOpenAppearance,
+                    )
+                    MenuDivider()
+                    MenuItem(
+                        icon = Icons.Rounded.NotificationsActive,
+                        iconBg = Color(0xFFFF9500),
+                        label = "提醒与勿扰",
+                        onClick = onOpenReminders,
+                    )
+                    MenuDivider()
+                    MenuItem(
+                        icon = Icons.Rounded.CalendarMonth,
+                        iconBg = Color(0xFF34C759),
+                        label = "日历与小组件",
+                        onClick = onOpenCalendarWidget,
+                    )
+                }
+
+                // 3. 隐私与安全 (single home for each toggle — zero duplicates!)
+                MenuGroup(
+                    title = "隐私与安全",
+                    footer = if (uiState.biometricLockEnabled || biometricSupported) {
+                        "应用锁开启后，切至后台 1 分钟自动锁定。"
+                    } else {
+                        explainBiometricUnavailable(biometricAuthStatus)
+                    },
+                ) {
+                    MenuItem(
+                        icon = Icons.Rounded.Fingerprint,
+                        iconBg = Color(0xFFFF9500),
+                        label = "应用锁",
+                        enabled = uiState.biometricLockEnabled || biometricSupported,
+                        trailing = {
+                            Switch(
+                                checked = uiState.biometricLockEnabled,
+                                enabled = uiState.biometricLockEnabled || biometricSupported,
+                                onCheckedChange = { enable ->
+                                    if (enable) {
+                                        launchEnableBiometricPrompt()
+                                    } else {
+                                        viewModel.disableBiometricLock()
+                                    }
+                                },
+                            )
+                        },
+                    )
+                    MenuDivider()
+                    MenuItem(
+                        icon = Icons.Rounded.ScreenshotMonitor,
+                        iconBg = Color(0xFF0EA5E9),
+                        label = "防截屏保护",
+                        trailing = {
+                            Switch(
+                                checked = uiState.settings.flagSecureEnabled,
+                                onCheckedChange = viewModel::setFlagSecureEnabled,
+                            )
+                        },
+                    )
+                    MenuDivider()
+                    MenuItem(
+                        icon = Icons.Rounded.VerifiedUser,
+                        iconBg = Color(0xFF10B981),
+                        label = "校内安全校验",
+                        trailing = {
+                            Switch(
+                                checked = uiState.settings.strictTlsPinning,
+                                onCheckedChange = viewModel::setStrictTlsPinning,
+                            )
+                        },
+                    )
+                }
+
+                // 4. 数据
+                MenuGroup(title = "数据") {
                     MenuItem(
                         icon = Icons.Rounded.DeleteOutline,
-                        iconBg = Color(0xFFEF4444),
+                        iconBg = Color(0xFFFF3B30),
                         label = "清除全部本地数据",
                         labelColor = MaterialTheme.colorScheme.error,
                         enabled = !uiState.isWiping,
@@ -367,7 +385,7 @@ fun SecurityScreen(
                         } else {
                             null
                         },
-                        onClick = { showPanicWipeDialog = true },
+                        onClick = { showPanicWipeSheet = true },
                     )
                 }
             }
@@ -380,7 +398,7 @@ fun SecurityScreen(
             CredentialTarget.LAB -> uiState.hasLabCredentials
             CredentialTarget.WLAN -> uiState.hasWlanCredentials
         }
-        CredentialBindingDialog(
+        CredentialBindingSheet(
             target = target,
             isSaved = isSaved,
             onDismiss = { editingCredential = null },
@@ -400,60 +418,33 @@ fun SecurityScreen(
     }
 
     clearingCredential?.let { target ->
-        AlertDialog(
-            onDismissRequest = { clearingCredential = null },
-            title = { Text("清除${target.title}") },
-            text = { Text("确定要清除本地保存的${target.title}吗？") },
-            dismissButton = {
-                TextButton(onClick = { clearingCredential = null }) {
-                    Text("取消")
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        clearingCredential = null
-                        when (target) {
-                            CredentialTarget.CAS -> viewModel.clearCasCredentials()
-                            CredentialTarget.LAB -> viewModel.clearLabCredentials()
-                            CredentialTarget.WLAN -> viewModel.clearWlanCredentials()
-                        }
-                    },
-                    colors = ButtonDefaults.textButtonColors(
-                        contentColor = MaterialTheme.colorScheme.error,
-                    ),
-                ) {
-                    Text("清除")
+        AppleConfirmSheet(
+            title = "清除${target.title}",
+            description = "确定要清除本地保存的${target.title}吗？",
+            confirmText = "清除",
+            destructive = true,
+            onDismiss = { clearingCredential = null },
+            onConfirm = {
+                clearingCredential = null
+                when (target) {
+                    CredentialTarget.CAS -> viewModel.clearCasCredentials()
+                    CredentialTarget.LAB -> viewModel.clearLabCredentials()
+                    CredentialTarget.WLAN -> viewModel.clearWlanCredentials()
                 }
             },
         )
     }
 
-    if (showPanicWipeDialog) {
-        AlertDialog(
-            onDismissRequest = { showPanicWipeDialog = false },
-            title = { Text("清除全部本地数据") },
-            text = {
-                Text("将清空本地课表、成绩、考试、壁纸、提醒与已保存账号，操作不可恢复。")
-            },
-            dismissButton = {
-                OutlinedButton(onClick = { showPanicWipeDialog = false }) {
-                    Text("取消")
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showPanicWipeDialog = false
-                        onBeginPanicWipe()
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError,
-                    ),
-                ) {
-                    Text("确认清除")
-                }
+    if (showPanicWipeSheet) {
+        AppleConfirmSheet(
+            title = "清除全部本地数据",
+            description = "将清空本地课表、成绩、考试、壁纸、提醒与已保存账号，操作不可恢复。",
+            confirmText = "确认清除",
+            destructive = true,
+            onDismiss = { showPanicWipeSheet = false },
+            onConfirm = {
+                showPanicWipeSheet = false
+                onBeginPanicWipe()
             },
         )
     }
@@ -469,9 +460,9 @@ private fun ProfileHeroHeader(
 ) {
     val bgColor = MaterialTheme.colorScheme.background
     val heroBrush = if (isDark) {
-        Brush.linearGradient(listOf(Color(0xFF2A3A7A), Color(0xFF3A3675)))
+        Brush.linearGradient(listOf(Color(0xFF283772), Color(0xFF3A3573)))
     } else {
-        Brush.linearGradient(listOf(Color(0xFF5AA0F0), Color(0xFF6F7AF5)))
+        Brush.linearGradient(listOf(Color(0xFF5298F5), Color(0xFF6B77F5)))
     }
 
     Box(
@@ -479,7 +470,7 @@ private fun ProfileHeroHeader(
             .fillMaxWidth()
             .background(heroBrush),
     ) {
-        // Subtle geometric diamond watermarks + smooth bottom fade into grouped background
+        // Subtle geometric diamond watermarks + short bottom edge fade strictly below text
         Canvas(modifier = Modifier.matchParentSize()) {
             fun drawDiamond(cx: Float, cy: Float, radius: Float, alpha: Float) {
                 val path = Path().apply {
@@ -492,18 +483,19 @@ private fun ProfileHeroHeader(
                 drawPath(path = path, color = Color.White.copy(alpha = alpha))
             }
 
-            drawDiamond(size.width * 0.86f, size.height * 0.24f, size.height * 0.36f, 0.08f)
-            drawDiamond(size.width * 0.72f, size.height * 0.56f, size.height * 0.22f, 0.05f)
-            drawDiamond(size.width * 0.14f, size.height * 0.72f, size.height * 0.18f, 0.05f)
+            drawDiamond(size.width * 0.87f, size.height * 0.28f, size.height * 0.34f, 0.08f)
+            drawDiamond(size.width * 0.72f, size.height * 0.62f, size.height * 0.18f, 0.05f)
+            drawDiamond(size.width * 0.13f, size.height * 0.74f, size.height * 0.16f, 0.05f)
 
+            val fadeStart = (size.height - 20.dp.toPx()).coerceAtLeast(size.height * 0.84f)
             drawRect(
                 brush = Brush.verticalGradient(
-                    colors = listOf(Color.Transparent, bgColor.copy(alpha = 0.65f), bgColor),
-                    startY = size.height * 0.68f,
+                    colors = listOf(Color.Transparent, bgColor),
+                    startY = fadeStart,
                     endY = size.height,
                 ),
-                topLeft = Offset(0f, size.height * 0.68f),
-                size = androidx.compose.ui.geometry.Size(size.width, size.height * 0.32f),
+                topLeft = Offset(0f, fadeStart),
+                size = androidx.compose.ui.geometry.Size(size.width, size.height - fadeStart),
             )
         }
 
@@ -511,7 +503,7 @@ private fun ProfileHeroHeader(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 46.dp),
+                .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 36.dp),
         ) {
             if (profile != null) {
                 val maskText = "****"
@@ -555,7 +547,7 @@ private fun ProfileHeroHeader(
                         Text(
                             text = if (masked) "$levelText · $maskText" else "$levelText · $collegeText",
                             fontSize = 13.sp,
-                            color = Color.White.copy(alpha = 0.88f),
+                            color = Color.White.copy(alpha = 0.9f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -566,13 +558,15 @@ private fun ProfileHeroHeader(
                             Text(
                                 text = "学号 ${if (masked) maskText else profile.studentId.ifBlank { "—" }}",
                                 fontSize = 12.5.sp,
-                                color = Color.White.copy(alpha = 0.82f),
+                                color = Color.White.copy(alpha = 0.85f),
+                                maxLines = 1,
+                                softWrap = false,
                             )
                             Box(
                                 modifier = Modifier
                                     .size(24.dp)
                                     .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.16f))
+                                    .background(Color.White.copy(alpha = 0.18f))
                                     .bounceClickable(scaleDown = 0.86f, onClick = onToggleMask),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -616,8 +610,8 @@ private fun ProfileHeroHeader(
                         modifier = Modifier
                             .size(60.dp)
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.2f))
-                            .border(1.dp, Color.White.copy(alpha = 0.34f), CircleShape),
+                            .background(Color.White.copy(alpha = 0.22f))
+                            .border(1.dp, Color.White.copy(alpha = 0.36f), CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -637,17 +631,21 @@ private fun ProfileHeroHeader(
                             fontSize = 20.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = "同步课表、成绩与考试",
-                            fontSize = 13.sp,
-                            color = Color.White.copy(alpha = 0.86f),
+                            fontSize = 13.5.sp,
+                            color = Color.White.copy(alpha = 0.9f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                         contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.88f),
+                        tint = Color.White.copy(alpha = 0.9f),
                         modifier = Modifier.size(24.dp),
                     )
                 }
@@ -657,7 +655,7 @@ private fun ProfileHeroHeader(
 }
 
 @Composable
-private fun CredentialBindingDialog(
+private fun CredentialBindingSheet(
     target: CredentialTarget,
     isSaved: Boolean,
     onDismiss: () -> Unit,
@@ -668,79 +666,74 @@ private fun CredentialBindingDialog(
     var password by remember { mutableStateOf("") }
     var inputError by remember { mutableStateOf<String?>(null) }
 
-    AlertDialog(
-        onDismissRequest = {
+    FortressBottomSheet(
+        title = if (isSaved) "更新${target.title}" else "绑定${target.title}",
+        onDismiss = {
             password = ""
             onDismiss()
         },
-        title = { Text(if (isSaved) "更新${target.title}" else "绑定${target.title}") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = target.hint,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedTextField(
-                    value = username,
-                    onValueChange = {
-                        username = it
-                        inputError = null
-                    },
-                    label = { Text(target.accountLabel) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = {
-                        password = it
-                        inputError = null
-                    },
-                    label = { Text("密码") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Password,
-                        autoCorrectEnabled = false,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                inputError?.let { msg ->
-                    Text(
-                        text = msg,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-                if (isSaved) {
-                    TextButton(
-                        onClick = {
-                            password = ""
-                            onRequestClear()
-                        },
-                        colors = ButtonDefaults.textButtonColors(
-                            contentColor = MaterialTheme.colorScheme.error,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
-                    ) {
-                        Text("清除已保存账号")
-                    }
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(
+        scrollable = true,
+    ) {
+        Text(
+            text = target.hint,
+            fontSize = 13.5.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedTextField(
+            value = username,
+            onValueChange = {
+                username = it
+                inputError = null
+            },
+            label = { Text(target.accountLabel) },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = password,
+            onValueChange = {
+                password = it
+                inputError = null
+            },
+            label = { Text("密码") },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Password,
+                autoCorrectEnabled = false,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        inputError?.let { msg ->
+            Text(
+                text = msg,
+                fontSize = 12.5.sp,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OutlinedButton(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp),
+                shape = RoundedCornerShape(14.dp),
                 onClick = {
                     password = ""
                     onDismiss()
                 },
             ) {
-                Text("取消")
+                Text("取消", maxLines = 1, softWrap = false)
             }
-        },
-        confirmButton = {
             Button(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp),
+                shape = RoundedCornerShape(14.dp),
                 onClick = {
                     val trimmedUser = username.trim()
                     if (trimmedUser.isEmpty() || password.isEmpty()) {
@@ -754,10 +747,21 @@ private fun CredentialBindingDialog(
                     }
                 },
             ) {
-                Text("保存")
+                Text("保存", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
             }
-        },
-    )
+        }
+        if (isSaved) {
+            TextButton(
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+                onClick = {
+                    password = ""
+                    onRequestClear()
+                },
+            ) {
+                Text("清除已保存账号", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false)
+            }
+        }
+    }
 }
 
 private fun explainBiometricUnavailable(status: Int): String = when (status) {

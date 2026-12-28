@@ -75,7 +75,9 @@ import dev.iwut.fortress.ui.schedule.ScheduleViewModel
 import dev.iwut.fortress.ui.security.BiometricLockOverlay
 import dev.iwut.fortress.ui.security.SecurityScreen
 import dev.iwut.fortress.ui.security.SecurityViewModel
-import dev.iwut.fortress.ui.tools.ToolsScreen
+import dev.iwut.fortress.ui.tools.AppearanceScreen
+import dev.iwut.fortress.ui.tools.CalendarAndWidgetScreen
+import dev.iwut.fortress.ui.tools.RemindersScreen
 import dev.iwut.fortress.ui.tools.ToolsViewModel
 import dev.iwut.fortress.util.runCatchingCancellable
 import dev.iwut.fortress.widget.WidgetAlarmReceiver
@@ -88,7 +90,9 @@ private enum class SubRoute {
     GRADES,
     EXAMS,
     NOTIFICATIONS,
-    TOOLS,
+    APPEARANCE,
+    REMINDERS,
+    CALENDAR_WIDGET,
 }
 
 class MainActivity : FragmentActivity() {
@@ -167,6 +171,7 @@ private fun FortressRoot(
     var showQrScanner by remember { mutableStateOf(false) }
     var openSyncSignal by remember { mutableIntStateOf(0) }
     var openWlanDialogSignal by remember { mutableIntStateOf(0) }
+    var profileHeroAtTop by remember { mutableStateOf(true) }
     var homeDetailCluster by remember { mutableStateOf<CourseSlotCluster?>(null) }
     var homeEditingCourse by remember { mutableStateOf<Pair<String?, List<CourseEntity>>?>(null) }
     var homeSharingCourse by remember { mutableStateOf<Triple<String, String, List<CourseEntity>>?>(null) }
@@ -180,17 +185,20 @@ private fun FortressRoot(
     val pendingDeepLink by pendingDeepLinkFlow.collectAsState()
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val view = LocalView.current
-    val useDarkStatusBarIcons = !isDark && !(
-        !isWiping &&
-            lockState == LockState.Unlocked &&
-            selectedTab == FortressTab.PROFILE &&
-            subRoute == SubRoute.NONE &&
-            !showQrScanner
-        )
+    val onDarkProfileHero = !isWiping &&
+        lockState == LockState.Unlocked &&
+        selectedTab == FortressTab.PROFILE &&
+        subRoute == SubRoute.NONE &&
+        !showQrScanner &&
+        profileHeroAtTop
+    val useDarkStatusBarIcons = !isDark && !showQrScanner && !onDarkProfileHero
+    val useDarkNavBarIcons = !isDark && !showQrScanner
     SideEffect {
         if (!view.isInEditMode) {
-            WindowInsetsControllerCompat(activity.window, view).isAppearanceLightStatusBars =
-                useDarkStatusBarIcons
+            WindowInsetsControllerCompat(activity.window, view).apply {
+                isAppearanceLightStatusBars = useDarkStatusBarIcons
+                isAppearanceLightNavigationBars = useDarkNavBarIcons
+            }
         }
     }
 
@@ -425,7 +433,7 @@ private fun FortressRoot(
                                 uiState = scheduleUiState,
                                 viewModel = scheduleViewModel,
                                 onOpenScanner = { showQrScanner = true },
-                                onOpenAppearance = { subRoute = SubRoute.TOOLS },
+                                onOpenAppearance = { subRoute = SubRoute.APPEARANCE },
                                 openSyncSignal = openSyncSignal,
                                 onConsumeOpenSyncSignal = { openSyncSignal = 0 },
                             )
@@ -448,7 +456,9 @@ private fun FortressRoot(
                                 },
                                 onOpenExams = { subRoute = SubRoute.EXAMS },
                                 onOpenNotifications = { subRoute = SubRoute.NOTIFICATIONS },
-                                onOpenTools = { subRoute = SubRoute.TOOLS },
+                                onOpenAppearance = { subRoute = SubRoute.APPEARANCE },
+                                onOpenReminders = { subRoute = SubRoute.REMINDERS },
+                                onOpenCalendarWidget = { subRoute = SubRoute.CALENDAR_WIDGET },
                                 onOpenScanner = { showQrScanner = true },
                             )
 
@@ -459,9 +469,12 @@ private fun FortressRoot(
                                 viewModel = securityViewModel,
                                 onToggleMaskIdentity = campusViewModel::toggleMaskIdentity,
                                 onConnectWlan = campusViewModel::connectWlan,
-                                onOpenTools = { subRoute = SubRoute.TOOLS },
+                                onOpenAppearance = { subRoute = SubRoute.APPEARANCE },
+                                onOpenReminders = { subRoute = SubRoute.REMINDERS },
+                                onOpenCalendarWidget = { subRoute = SubRoute.CALENDAR_WIDGET },
                                 openWlanDialogSignal = openWlanDialogSignal,
                                 onConsumeOpenWlanSignal = { openWlanDialogSignal = 0 },
+                                onHeroVisibilityChanged = { profileHeroAtTop = it },
                                 onBeginPanicWipe = ::beginPanicWipe,
                             )
                         }
@@ -512,7 +525,17 @@ private fun FortressRoot(
                                 onMarkAllRead = campusViewModel::markAllNotificationsRead,
                                 onClearAll = campusViewModel::clearNotifications,
                             )
-                            SubRoute.TOOLS -> ToolsScreen(
+                            SubRoute.APPEARANCE -> AppearanceScreen(
+                                uiState = toolsUiState,
+                                viewModel = toolsViewModel,
+                                onBack = { subRoute = SubRoute.NONE },
+                            )
+                            SubRoute.REMINDERS -> RemindersScreen(
+                                uiState = toolsUiState,
+                                viewModel = toolsViewModel,
+                                onBack = { subRoute = SubRoute.NONE },
+                            )
+                            SubRoute.CALENDAR_WIDGET -> CalendarAndWidgetScreen(
                                 uiState = toolsUiState,
                                 viewModel = toolsViewModel,
                                 onBack = { subRoute = SubRoute.NONE },

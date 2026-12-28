@@ -7,6 +7,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,19 +15,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,10 +41,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.iwut.fortress.security.withEncodedCredentials
+import dev.iwut.fortress.ui.components.FortressBottomSheet
 import java.util.Arrays
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SyncBottomSheet(
     uiState: ScheduleUiState,
@@ -72,190 +71,231 @@ fun SyncBottomSheet(
     var casInputError by remember { mutableStateOf<String?>(null) }
     var showCasInputs by remember(uiState.hasCasCredentials) { mutableStateOf(!uiState.hasCasCredentials) }
 
-    ModalBottomSheet(
-        onDismissRequest = {
+    val sheetTitle = when (uiState.syncState) {
+        is SyncState.SmsChallenge -> "短信验证"
+        is SyncState.MobileAuth -> "短信验证码登录"
+        is SyncState.LabCaptchaPrompt -> "同步实验课表"
+        else -> "同步课表"
+    }
+
+    FortressBottomSheet(
+        title = sheetTitle,
+        onDismiss = {
+            casPass = ""
             onClearSyncState()
             onDismiss()
         },
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        containerColor = MaterialTheme.colorScheme.surface,
+        scrollable = true,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text("同步课表", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+        when (val sync = uiState.syncState) {
+            is SyncState.Loading -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                    Text(sync.label, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
 
-            when (val sync = uiState.syncState) {
-                is SyncState.Loading -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                        Text(sync.label, style = MaterialTheme.typography.bodyMedium)
-                    }
+            is SyncState.SmsChallenge -> {
+                SmsChallengeSection(
+                    phoneTail = sync.phoneTail,
+                    errorMessage = sync.errorMessage,
+                    onSubmit = onSubmitSmsCode,
+                    onCancel = onCancelSmsChallenge,
+                )
+            }
+
+            is SyncState.MobileAuth -> {
+                MobileAuthSection(
+                    state = sync.state,
+                    onRefreshCaptcha = onRefreshMobileCaptcha,
+                    onSendSms = onSendMobileSms,
+                    onSubmitLogin = onSubmitMobileLogin,
+                    onBack = onClearSyncState,
+                )
+            }
+
+            is SyncState.LabCaptchaPrompt -> {
+                LabCaptchaSection(
+                    captchaKey = sync.captcha.key,
+                    imageDataUri = sync.captcha.imageDataUri,
+                    hasSavedLabCreds = uiState.hasLabCredentials,
+                    errorMessage = sync.errorMessage,
+                    onSubmit = onSubmitLabSync,
+                    onRefresh = onStartLabSync,
+                    onCancel = onClearSyncState,
+                )
+            }
+
+            else -> {
+                if (sync is SyncState.Error) {
+                    InlineNoticeBanner(message = sync.message, isError = true)
+                } else if (sync is SyncState.Success) {
+                    InlineNoticeBanner(message = sync.message, isError = false)
                 }
 
-                is SyncState.SmsChallenge -> {
-                    SmsChallengeSection(
-                        phoneTail = sync.phoneTail,
-                        errorMessage = sync.errorMessage,
-                        onSubmit = onSubmitSmsCode,
-                        onCancel = onCancelSmsChallenge,
-                    )
-                }
-
-                is SyncState.MobileAuth -> {
-                    MobileAuthSection(
-                        state = sync.state,
-                        onRefreshCaptcha = onRefreshMobileCaptcha,
-                        onSendSms = onSendMobileSms,
-                        onSubmitLogin = onSubmitMobileLogin,
-                        onBack = onClearSyncState,
-                    )
-                }
-
-                is SyncState.LabCaptchaPrompt -> {
-                    LabCaptchaSection(
-                        captchaKey = sync.captcha.key,
-                        imageDataUri = sync.captcha.imageDataUri,
-                        hasSavedLabCreds = uiState.hasLabCredentials,
-                        errorMessage = sync.errorMessage,
-                        onSubmit = onSubmitLabSync,
-                        onRefresh = onStartLabSync,
-                        onCancel = onClearSyncState,
-                    )
-                }
-
-                else -> {
-                    if (sync is SyncState.Error) {
-                        Text(sync.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                    } else if (sync is SyncState.Success) {
-                        Text(sync.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                    }
-
-                    val profile = uiState.profile
-                    if (profile != null) {
-                        Text(
-                            text = if (uiState.hasCasCredentials && !showCasInputs) {
-                                "已保存账号，点击下方按钮即可同步"
-                            } else {
-                                "当前账号：${if (uiState.settings.hideStudentIdentity) "已隐藏" else "${profile.name} (${profile.studentId})"} · " +
-                                    if (profile.academicSystem == "MASTER") "研究生" else "本科生"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else if (uiState.hasCasCredentials && !showCasInputs) {
-                        Text(
-                            text = "已保存账号，点击下方按钮即可同步",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        Text(
-                            text = "登录智慧理工大统一认证以同步课表",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-
-                    if (showCasInputs) {
-                        OutlinedTextField(
-                            value = casUser,
-                            onValueChange = {
-                                casUser = it
-                                casInputError = null
-                            },
-                            label = { Text("学号 / 统一认证账号") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = casPass,
-                            onValueChange = {
-                                casPass = it
-                                casInputError = null
-                            },
-                            label = { Text("智慧理工大密码") },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Password,
-                                autoCorrectEnabled = false,
-                            ),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        casInputError?.let { msg ->
-                            Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                val profile = uiState.profile
+                val subtitle = when {
+                    uiState.hasCasCredentials && !showCasInputs -> "已保存账号，点击下方按钮即可同步"
+                    profile != null -> {
+                        val role = if (profile.academicSystem == "MASTER") "研究生" else "本科生"
+                        val identity = if (uiState.settings.hideStudentIdentity) {
+                            "已隐藏"
+                        } else {
+                            "${profile.name} (${profile.studentId})"
                         }
-                    } else {
-                        TextButton(onClick = { showCasInputs = true }) {
-                            Text("更新智慧理工大账号或密码")
-                        }
+                        "当前账号：$identity · $role"
                     }
+                    else -> "登录智慧理工大统一认证以同步课表"
+                }
+                Text(
+                    text = subtitle,
+                    fontSize = 13.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
 
-                    Button(
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            if (showCasInputs) {
-                                val trimmedUser = casUser.trim()
-                                val hasUser = trimmedUser.isNotEmpty()
-                                val hasPass = casPass.isNotEmpty()
-                                when {
-                                    hasUser && hasPass -> {
-                                        casInputError = null
-                                        val rawPass = casPass
-                                        casPass = ""
-                                        withEncodedCredentials(trimmedUser, rawPass, onSyncAcademic)
-                                    }
-                                    hasUser || hasPass -> {
-                                        casInputError = "请同时填写学号/账号和密码"
-                                    }
-                                    uiState.hasCasCredentials -> {
-                                        casInputError = null
-                                        onSyncAcademic(null, null)
-                                    }
-                                    else -> {
-                                        casInputError = "请填写学号/账号和密码"
-                                    }
-                                }
-                            } else {
-                                casInputError = null
-                                onSyncAcademic(null, null)
-                            }
+                if (showCasInputs) {
+                    OutlinedTextField(
+                        value = casUser,
+                        onValueChange = {
+                            casUser = it
+                            casInputError = null
                         },
-                    ) {
-                        Text("同步教务课表")
-                    }
-
-                    OutlinedButton(
+                        label = { Text("学号 / 统一认证账号") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = onStartMobileAuth,
-                    ) {
-                        Text("短信验证码登录")
-                    }
-
-                    HorizontalDivider()
-
-                    Text("实验教学课表", style = MaterialTheme.typography.titleSmall)
-                    OutlinedButton(
+                    )
+                    OutlinedTextField(
+                        value = casPass,
+                        onValueChange = {
+                            casPass = it
+                            casInputError = null
+                        },
+                        label = { Text("密码") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false,
+                        ),
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = onStartLabSync,
-                    ) {
-                        Text("同步实验课表")
+                    )
+                    casInputError?.let { msg ->
+                        Text(msg, fontSize = 12.5.sp, color = MaterialTheme.colorScheme.error)
+                    }
+                } else {
+                    TextButton(onClick = { showCasInputs = true }) {
+                        Text("切换或更新账号")
+                    }
+                }
+
+                Button(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    onClick = {
+                        if (showCasInputs) {
+                            val trimmedUser = casUser.trim()
+                            val hasUser = trimmedUser.isNotEmpty()
+                            val hasPass = casPass.isNotEmpty()
+                            when {
+                                hasUser && hasPass -> {
+                                    casInputError = null
+                                    val rawPass = casPass
+                                    casPass = ""
+                                    withEncodedCredentials(trimmedUser, rawPass, onSyncAcademic)
+                                }
+                                hasUser || hasPass -> {
+                                    casInputError = "请同时填写账号和密码"
+                                }
+                                uiState.hasCasCredentials -> {
+                                    casInputError = null
+                                    onSyncAcademic(null, null)
+                                }
+                                else -> {
+                                    casInputError = "请填写账号和密码"
+                                }
+                            }
+                        } else {
+                            casInputError = null
+                            onSyncAcademic(null, null)
+                        }
+                    },
+                ) {
+                    Text(
+                        text = "同步教务课表",
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+
+                OutlinedButton(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    onClick = onStartMobileAuth,
+                ) {
+                    Text(text = "短信验证码登录", maxLines = 1, softWrap = false)
+                }
+
+                HorizontalDivider(
+                    thickness = 0.6.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "实验教学课表",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    TextButton(onClick = onStartLabSync) {
+                        Text("去同步", maxLines = 1, softWrap = false)
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun InlineNoticeBanner(message: String, isError: Boolean) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = if (isError) {
+            MaterialTheme.colorScheme.errorContainer
+        } else {
+            MaterialTheme.colorScheme.primaryContainer
+        },
+    ) {
+        Text(
+            text = message,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+            color = if (isError) {
+                MaterialTheme.colorScheme.onErrorContainer
+            } else {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            },
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+        )
     }
 }
 
@@ -267,43 +307,43 @@ private fun SmsChallengeSection(
     onCancel: () -> Unit,
 ) {
     var smsCode by remember { mutableStateOf("") }
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(
-            text = "短信安全验证",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-        )
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
             text = "请输入发送至尾号 $phoneTail 手机号的短信验证码。",
-            style = MaterialTheme.typography.bodySmall,
+            fontSize = 13.5.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        errorMessage?.let { msg ->
-            Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-        }
+        errorMessage?.let { msg -> InlineNoticeBanner(msg, isError = true) }
         OutlinedTextField(
             value = smsCode,
             onValueChange = { smsCode = it },
             label = { Text("短信验证码") },
             singleLine = true,
+            shape = RoundedCornerShape(14.dp),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.fillMaxWidth(),
         )
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             OutlinedButton(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(46.dp),
+                shape = RoundedCornerShape(14.dp),
                 onClick = onCancel,
             ) {
-                Text("取消")
+                Text("取消", maxLines = 1, softWrap = false)
             }
             Button(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(46.dp),
+                shape = RoundedCornerShape(14.dp),
                 onClick = { onSubmit(smsCode) },
             ) {
-                Text("提交验证")
+                Text("提交验证", maxLines = 1, softWrap = false)
             }
         }
     }
@@ -329,13 +369,16 @@ private fun MobileAuthSection(
         }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("短信验证码登录", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        state.error?.let {
-            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-        }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        state.error?.let { InlineNoticeBanner(it, isError = true) }
         if (state.loading) {
-            CircularProgressIndicator(modifier = Modifier.size(22.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                Text("处理中…", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
 
         OutlinedTextField(
@@ -343,45 +386,65 @@ private fun MobileAuthSection(
             onValueChange = { mobile = it },
             label = { Text("绑定手机号") },
             singleLine = true,
+            shape = RoundedCornerShape(14.dp),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
             modifier = Modifier.fillMaxWidth(),
         )
 
+        // Spacious two-row captcha layout so input field is never squeezed
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            OutlinedTextField(
-                value = captcha,
-                onValueChange = { captcha = it },
-                label = { Text("图形验证码") },
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-            )
-            captchaBitmap?.let { bmp ->
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = "图形验证码",
-                    modifier = Modifier
-                        .width(104.dp)
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color.White)
-                        .clickable(onClick = onRefreshCaptcha),
-                )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.White)
+                    .clickable(onClick = onRefreshCaptcha),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (captchaBitmap != null) {
+                    Image(
+                        bitmap = captchaBitmap.asImageBitmap(),
+                        contentDescription = "图形验证码",
+                        modifier = Modifier
+                            .width(120.dp)
+                            .height(44.dp),
+                    )
+                } else {
+                    Text("点击加载验证码", fontSize = 12.sp, color = Color.Gray)
+                }
             }
             TextButton(onClick = onRefreshCaptcha) {
-                Text("换一张")
+                Text("换一张", maxLines = 1, softWrap = false)
             }
         }
 
-        OutlinedButton(
+        OutlinedTextField(
+            value = captcha,
+            onValueChange = { captcha = it },
+            label = { Text("图形验证码") },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
             modifier = Modifier.fillMaxWidth(),
+        )
+
+        OutlinedButton(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(46.dp),
+            shape = RoundedCornerShape(14.dp),
             onClick = { onSendSms(mobile, captcha) },
             enabled = !state.loading,
         ) {
-            Text(if (state.smsSent) "重新发送短信验证码" else "发送短信验证码")
+            Text(
+                text = if (state.smsSent) "重新发送短信验证码" else "发送短信验证码",
+                maxLines = 1,
+                softWrap = false,
+            )
         }
 
         OutlinedTextField(
@@ -389,12 +452,13 @@ private fun MobileAuthSection(
             onValueChange = { smsCode = it },
             label = { Text("短信验证码") },
             singleLine = true,
+            shape = RoundedCornerShape(14.dp),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.fillMaxWidth(),
         )
 
         if (state.accountOptions.isNotEmpty()) {
-            Text("检测到多个身份账号，请选择：", style = MaterialTheme.typography.labelLarge)
+            Text("请选择要登录的身份：", style = MaterialTheme.typography.labelLarge)
             state.accountOptions.forEach { opt ->
                 Row(
                     modifier = Modifier
@@ -423,17 +487,26 @@ private fun MobileAuthSection(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            OutlinedButton(modifier = Modifier.weight(1f), onClick = onBack) {
-                Text("返回")
+            OutlinedButton(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(46.dp),
+                shape = RoundedCornerShape(14.dp),
+                onClick = onBack,
+            ) {
+                Text("返回", maxLines = 1, softWrap = false)
             }
             Button(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(46.dp),
+                shape = RoundedCornerShape(14.dp),
                 enabled = !state.loading,
                 onClick = { onSubmitLogin(mobile, smsCode, selectedAccount) },
             ) {
-                Text("登录验证")
+                Text("登录验证", maxLines = 1, softWrap = false)
             }
         }
     }
@@ -462,12 +535,11 @@ private fun LabCaptchaSection(
 
     val captchaBitmap = remember(imageDataUri) { decodeDataUriBitmap(imageDataUri) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("同步实验课表", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (!showCreds) {
             Text(
-                text = "请输入图形验证码以同步实验课表",
-                style = MaterialTheme.typography.bodySmall,
+                text = "输入图形验证码即可同步实验课表。",
+                fontSize = 13.5.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -480,6 +552,7 @@ private fun LabCaptchaSection(
                 },
                 label = { Text("实验系统账号") },
                 singleLine = true,
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
@@ -490,6 +563,7 @@ private fun LabCaptchaSection(
                 },
                 label = { Text("实验系统密码") },
                 singleLine = true,
+                shape = RoundedCornerShape(14.dp),
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Password,
@@ -499,59 +573,80 @@ private fun LabCaptchaSection(
             )
         } else {
             TextButton(onClick = { showCreds = true }) {
-                Text("更新实验系统账号或密码")
+                Text("切换或更新实验账号")
             }
         }
 
         val combinedError = labInputError ?: errorMessage
-        combinedError?.let { msg ->
-            Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-        }
+        combinedError?.let { msg -> InlineNoticeBanner(msg, isError = true) }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            OutlinedTextField(
-                value = captchaCode,
-                onValueChange = {
-                    captchaCode = it
-                    labInputError = null
-                },
-                label = { Text("验证码") },
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-            )
-            captchaBitmap?.let { bmp ->
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = "实验系统验证码",
-                    modifier = Modifier
-                        .width(110.dp)
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color.White)
-                        .clickable(onClick = onRefresh),
-                )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.White)
+                    .clickable(onClick = onRefresh),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (captchaBitmap != null) {
+                    Image(
+                        bitmap = captchaBitmap.asImageBitmap(),
+                        contentDescription = "实验系统验证码",
+                        modifier = Modifier
+                            .width(120.dp)
+                            .height(44.dp),
+                    )
+                } else {
+                    Text("点击加载验证码", fontSize = 12.sp, color = Color.Gray)
+                }
             }
             TextButton(onClick = onRefresh) {
-                Text("刷新")
+                Text("换一张", maxLines = 1, softWrap = false)
             }
         }
 
+        OutlinedTextField(
+            value = captchaCode,
+            onValueChange = {
+                captchaCode = it
+                labInputError = null
+            },
+            label = { Text("图形验证码") },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth(),
+        )
+
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            OutlinedButton(modifier = Modifier.weight(1f), onClick = onCancel) {
-                Text("取消")
+            OutlinedButton(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(46.dp),
+                shape = RoundedCornerShape(14.dp),
+                onClick = {
+                    labPass = ""
+                    onCancel()
+                },
+            ) {
+                Text("取消", maxLines = 1, softWrap = false)
             }
             Button(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(46.dp),
+                shape = RoundedCornerShape(14.dp),
                 onClick = {
                     if (captchaCode.isBlank()) {
-                        labInputError = "请输入实验系统验证码"
+                        labInputError = "请输入图形验证码"
                         return@Button
                     }
                     if (showCreds) {
@@ -568,14 +663,14 @@ private fun LabCaptchaSection(
                                 }
                             }
                             hasUser || hasPass -> {
-                                labInputError = "请同时填写实验系统账号和密码"
+                                labInputError = "请同时填写账号和密码"
                             }
                             hasSavedLabCreds -> {
                                 labInputError = null
                                 onSubmit(null, null, captchaKey, captchaCode)
                             }
                             else -> {
-                                labInputError = "请填写实验系统账号和密码"
+                                labInputError = "请填写账号和密码"
                             }
                         }
                     } else {
@@ -584,7 +679,7 @@ private fun LabCaptchaSection(
                     }
                 },
             ) {
-                Text("同步实验课表")
+                Text("开始同步", maxLines = 1, softWrap = false)
             }
         }
     }

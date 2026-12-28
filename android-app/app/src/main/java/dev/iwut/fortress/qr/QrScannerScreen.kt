@@ -15,6 +15,8 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -23,9 +25,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -40,11 +51,16 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.iwut.fortress.ui.components.bounceClickable
 import dev.iwut.fortress.ui.components.decodeSampledBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -122,7 +138,7 @@ fun QrScannerScreen(
                 indication = null,
                 onClick = {},
             ),
-        color = MaterialTheme.colorScheme.background,
+        color = Color.Black,
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
         if (hasCameraPermission) {
@@ -197,18 +213,59 @@ fun QrScannerScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(24.dp),
+                    .background(Color(0xFF1C1E21))
+                    .padding(horizontal = 24.dp)
+                    .padding(top = 72.dp, bottom = 128.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text("扫一扫", style = MaterialTheme.typography.headlineSmall)
+                Text("扫一扫", style = MaterialTheme.typography.headlineSmall, color = Color.White)
                 Text(
                     "授予相机权限即可扫描课表或配色二维码，也可以从相册选择或粘贴链接。",
                     style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White.copy(alpha = 0.72f),
                 )
-                Button(onClick = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) }) {
-                    Text("授予相机权限")
+                Button(
+                    shape = RoundedCornerShape(14.dp),
+                    onClick = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
+                ) {
+                    Text("授予相机权限", maxLines = 1, softWrap = false)
                 }
+            }
+        }
+
+        // Translucent dark top overlay bar inside statusBarsPadding (crisp contrast in both light & dark modes)
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "扫一扫",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White,
+                maxLines = 1,
+                softWrap = false,
+            )
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.18f))
+                    .bounceClickable(scaleDown = 0.88f, onClick = onClose),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "关闭",
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp),
+                )
             }
         }
 
@@ -216,33 +273,44 @@ fun QrScannerScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth(),
-            tonalElevation = 3.dp,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            color = Color(0xE61C1E21),
         ) {
             Column(
                 modifier = Modifier
                     .navigationBarsPadding()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 statusMessage?.let { msg ->
-                    Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    Text(msg, style = MaterialTheme.typography.bodySmall, color = Color(0xFFFF6961))
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     OutlinedButton(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
                         onClick = {
                             galleryLauncher.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                             )
                         },
                     ) {
-                        Text("相册识别")
+                        Text("相册", maxLines = 1, softWrap = false)
                     }
                     OutlinedButton(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
                         onClick = {
                             val clip = readClipboardText(context)
                             if (clip.isNullOrBlank()) {
@@ -252,10 +320,16 @@ fun QrScannerScreen(
                             }
                         },
                     ) {
-                        Text("粘贴链接")
+                        Text("粘贴", maxLines = 1, softWrap = false)
                     }
-                    Button(onClick = onClose) {
-                        Text("关闭")
+                    Button(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        onClick = onClose,
+                    ) {
+                        Text("关闭", maxLines = 1, softWrap = false)
                     }
                 }
             }

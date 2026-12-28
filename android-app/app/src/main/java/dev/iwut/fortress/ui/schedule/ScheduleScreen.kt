@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -43,15 +43,10 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Sync
-import androidx.compose.material.icons.rounded.Today
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -70,6 +65,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
@@ -77,6 +73,8 @@ import dev.iwut.fortress.data.CourseEntity
 import dev.iwut.fortress.notification.CampusTime
 import dev.iwut.fortress.ui.ScheduleGrid
 import dev.iwut.fortress.ui.components.FLOATING_NAV_BAR_CLEARANCE
+import dev.iwut.fortress.ui.components.FloatingTopToast
+import dev.iwut.fortress.ui.components.FortressBottomSheet
 import dev.iwut.fortress.ui.components.MenuDivider
 import dev.iwut.fortress.ui.components.MenuGroup
 import dev.iwut.fortress.ui.components.MenuItem
@@ -86,9 +84,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.withContext
-import java.time.Instant
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ScheduleScreen(
     uiState: ScheduleUiState,
@@ -101,6 +97,7 @@ fun ScheduleScreen(
 ) {
     val context = LocalContext.current
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val headerBg = if (isDark) Color(0xFF151718) else Color.White
     val pagerState = rememberPagerState(
         initialPage = (uiState.selectedWeek - 1).coerceIn(0, CampusTime.MAX_WEEK - 1),
         pageCount = { CampusTime.MAX_WEEK },
@@ -168,12 +165,6 @@ fun ScheduleScreen(
     }
 
     val termStart = uiState.profile?.termStartDate.orEmpty()
-    val todayMonthDay = remember {
-        val today = Instant.ofEpochMilli(System.currentTimeMillis())
-            .atZone(CampusTime.SHANGHAI_ZONE)
-            .toLocalDate()
-        "${today.monthValue}/${today.dayOfMonth}"
-    }
 
     fun openAcademicSync() {
         if (uiState.syncState is SyncState.Success) {
@@ -190,48 +181,53 @@ fun ScheduleScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(if (isDark) Color(0xFF151718) else Color.White),
+            .background(headerBg),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Airy 52.dp header bar inside statusBarsPadding
-            Box(
+            // Guaranteed non-overlapping 3-slot 52dp top bar
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(if (isDark) Color(0xFF151718) else Color.White)
+                    .background(headerBg)
                     .statusBarsPadding()
                     .height(52.dp)
                     .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Left: Menu icon
+                // Left slot (min 56dp, grows on large font scales)
                 Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .bounceClickable(scaleDown = 0.9f) { showMenuSheet = true },
-                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.widthIn(min = 56.dp),
+                    contentAlignment = Alignment.CenterStart,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Menu,
-                        contentDescription = "课表菜单",
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(22.dp),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .bounceClickable(scaleDown = 0.88f) { showMenuSheet = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Menu,
+                            contentDescription = "课表菜单",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
                 }
 
-                // Center: [ <  第 N 周  > ]
+                // Center slot (flexible weight so it can never collide with side slots)
                 Row(
-                    modifier = Modifier.align(Alignment.Center),
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    horizontalArrangement = Arrangement.Center,
                 ) {
                     val canPrev = uiState.selectedWeek > 1
                     val canNext = uiState.selectedWeek < CampusTime.MAX_WEEK
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(32.dp)
                             .clip(CircleShape)
-                            .bounceClickable(enabled = canPrev, scaleDown = 0.88f) {
+                            .bounceClickable(enabled = canPrev, scaleDown = 0.86f) {
                                 viewModel.selectWeek(uiState.selectedWeek - 1)
                             },
                         contentAlignment = Alignment.Center,
@@ -242,9 +238,9 @@ fun ScheduleScreen(
                             tint = if (canPrev) {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f)
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f)
                             },
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(21.dp),
                         )
                     }
 
@@ -252,29 +248,32 @@ fun ScheduleScreen(
                         modifier = Modifier
                             .clip(CircleShape)
                             .bounceClickable(scaleDown = 0.94f) { showWeekPicker = true }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(
                             text = "第 ${uiState.selectedWeek} 周",
-                            fontSize = 18.sp,
+                            fontSize = 17.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Icon(
                             imageVector = Icons.Rounded.KeyboardArrowDown,
                             contentDescription = "选择周次",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(17.dp),
                         )
                     }
 
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(32.dp)
                             .clip(CircleShape)
-                            .bounceClickable(enabled = canNext, scaleDown = 0.88f) {
+                            .bounceClickable(enabled = canNext, scaleDown = 0.86f) {
                                 viewModel.selectWeek(uiState.selectedWeek + 1)
                             },
                         contentAlignment = Alignment.Center,
@@ -285,53 +284,45 @@ fun ScheduleScreen(
                             tint = if (canNext) {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f)
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f)
                             },
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(21.dp),
                         )
                     }
                 }
 
-                // Right: Elastic animated 今 M/D return-to-current-week pill
-                val blueAccent = Color(0xFF007AFF)
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = uiState.selectedWeek != uiState.currentActualWeek,
-                    modifier = Modifier.align(Alignment.CenterEnd),
-                    enter = scaleIn(
-                        initialScale = 0.72f,
-                        animationSpec = spring(
-                            dampingRatio = 0.62f,
-                            stiffness = 420f,
-                        ),
-                    ) + fadeIn(tween(150)),
-                    exit = scaleOut(
-                        targetScale = 0.72f,
-                        animationSpec = spring(stiffness = 500f),
-                    ) + fadeOut(tween(120)),
+                // Right slot (min 56dp, grows on large font scales): compact animated "本周" pill
+                Box(
+                    modifier = Modifier.widthIn(min = 56.dp),
+                    contentAlignment = Alignment.CenterEnd,
                 ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = blueAccent.copy(alpha = if (isDark) 0.22f else 0.12f),
-                        modifier = Modifier.bounceClickable(scaleDown = 0.9f) {
-                            viewModel.jumpToCurrentWeek()
-                        },
+                    val accent = MaterialTheme.colorScheme.primary
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = uiState.selectedWeek != uiState.currentActualWeek,
+                        enter = scaleIn(
+                            initialScale = 0.72f,
+                            animationSpec = spring(dampingRatio = 0.62f, stiffness = 420f),
+                        ) + fadeIn(tween(150)),
+                        exit = scaleOut(
+                            targetScale = 0.72f,
+                            animationSpec = spring(stiffness = 500f),
+                        ) + fadeOut(tween(120)),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        Surface(
+                            shape = CircleShape,
+                            color = accent.copy(alpha = if (isDark) 0.22f else 0.12f),
+                            modifier = Modifier.bounceClickable(scaleDown = 0.88f) {
+                                viewModel.jumpToCurrentWeek()
+                            },
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Today,
-                                contentDescription = "回到本周",
-                                tint = if (isDark) Color(0xFF4DA3FF) else blueAccent,
-                                modifier = Modifier.size(14.dp),
-                            )
                             Text(
-                                text = "今 $todayMonthDay",
+                                text = "本周",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (isDark) Color(0xFF4DA3FF) else blueAccent,
+                                color = accent,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                             )
                         }
                     }
@@ -374,6 +365,26 @@ fun ScheduleScreen(
             )
         }
 
+        // Floating toast BELOW the top bar — never overlaps the FAB or bottom nav bar
+        val syncSuccessNotice = (uiState.syncState as? SyncState.Success)
+            ?.takeIf { !showSyncSheet && it.closeSheet }
+        val toastMessage = uiState.activeError ?: syncSuccessNotice?.message
+        FloatingTopToast(
+            message = toastMessage,
+            isError = uiState.activeError != null,
+            onDismiss = {
+                if (uiState.activeError != null) {
+                    viewModel.dismissError()
+                } else {
+                    viewModel.clearSyncState()
+                }
+            },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 58.dp, start = 16.dp, end = 16.dp),
+        )
+
         // Elastic Expandable FAB (clearing floating nav bar)
         ExpandableScheduleFab(
             expanded = fabExpanded,
@@ -400,113 +411,69 @@ fun ScheduleScreen(
                 .navigationBarsPadding()
                 .padding(end = 20.dp, bottom = FLOATING_NAV_BAR_CLEARANCE + 8.dp),
         )
-
-        val syncSuccessNotice = (uiState.syncState as? SyncState.Success)
-            ?.takeIf { !showSyncSheet && it.closeSheet }
-        val snackbarMessage = uiState.activeError ?: syncSuccessNotice?.message
-        if (snackbarMessage != null) {
-            Snackbar(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = FLOATING_NAV_BAR_CLEARANCE + 12.dp),
-                action = {
-                    TextButton(
-                        onClick = {
-                            if (uiState.activeError != null) {
-                                viewModel.dismissError()
-                            } else {
-                                viewModel.clearSyncState()
-                            }
-                        },
-                    ) {
-                        Text("关闭")
-                    }
-                },
-            ) {
-                Text(snackbarMessage)
-            }
-        }
     }
 
     if (showMenuSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showMenuSheet = false },
-            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        FortressBottomSheet(
+            title = "课表操作",
+            onDismiss = { showMenuSheet = false },
             containerColor = MaterialTheme.colorScheme.background,
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(
-                    text = "课表操作",
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.padding(start = 4.dp),
+            MenuGroup {
+                MenuItem(
+                    icon = Icons.Rounded.Sync,
+                    iconBg = Color(0xFF34C759),
+                    label = "同步教务课表",
+                    subtitle = "更新本学期课程安排",
+                    onClick = {
+                        showMenuSheet = false
+                        openAcademicSync()
+                    },
                 )
-                MenuGroup {
-                    MenuItem(
-                        icon = Icons.Rounded.Sync,
-                        iconBg = Color(0xFF34C759),
-                        label = "教务同步",
-                        subtitle = "同步本学期教务课表",
-                        onClick = {
-                            showMenuSheet = false
-                            openAcademicSync()
-                        },
-                    )
-                    MenuDivider()
-                    MenuItem(
-                        icon = Icons.Rounded.Science,
-                        iconBg = Color(0xFFAF52DE),
-                        label = "实验同步",
-                        subtitle = "同步实验教学课表",
-                        onClick = {
-                            showMenuSheet = false
-                            openLabSync()
-                        },
-                    )
-                    MenuDivider()
-                    MenuItem(
-                        icon = Icons.Rounded.Add,
-                        iconBg = Color(0xFF007AFF),
-                        label = "添加课程",
-                        subtitle = "手动创建自定义课程时段",
-                        onClick = {
-                            showMenuSheet = false
-                            editingCourse = null to emptyList()
-                        },
-                    )
-                    MenuDivider()
-                    MenuItem(
-                        icon = Icons.Rounded.QrCodeScanner,
-                        iconBg = Color(0xFFFF9500),
-                        label = "扫码导入",
-                        subtitle = "扫描课程或配色分享二维码",
-                        onClick = {
-                            showMenuSheet = false
-                            onOpenScanner()
-                        },
-                    )
-                    MenuDivider()
-                    MenuItem(
-                        icon = Icons.Rounded.Palette,
-                        iconBg = Color(0xFF5856D6),
-                        label = "配色与外观",
-                        subtitle = "切换主题配色、壁纸与卡片样式",
-                        onClick = {
-                            showMenuSheet = false
-                            onOpenAppearance()
-                        },
-                    )
-                }
+                MenuDivider()
+                MenuItem(
+                    icon = Icons.Rounded.Science,
+                    iconBg = Color(0xFFAF52DE),
+                    label = "同步实验课表",
+                    subtitle = "导入实验教学课程",
+                    onClick = {
+                        showMenuSheet = false
+                        openLabSync()
+                    },
+                )
+                MenuDivider()
+                MenuItem(
+                    icon = Icons.Rounded.Add,
+                    iconBg = Color(0xFF007AFF),
+                    label = "添加课程",
+                    subtitle = "手动创建课程时段",
+                    onClick = {
+                        showMenuSheet = false
+                        editingCourse = null to emptyList()
+                    },
+                )
+                MenuDivider()
+                MenuItem(
+                    icon = Icons.Rounded.QrCodeScanner,
+                    iconBg = Color(0xFFFF9500),
+                    label = "扫码导入",
+                    subtitle = "识别课程或配色二维码",
+                    onClick = {
+                        showMenuSheet = false
+                        onOpenScanner()
+                    },
+                )
+                MenuDivider()
+                MenuItem(
+                    icon = Icons.Rounded.Palette,
+                    iconBg = Color(0xFF5856D6),
+                    label = "外观与配色",
+                    subtitle = "调整主题色、壁纸与样式",
+                    onClick = {
+                        showMenuSheet = false
+                        onOpenAppearance()
+                    },
+                )
             }
         }
     }
@@ -527,9 +494,7 @@ fun ScheduleScreen(
             allCourses = uiState.courses,
             selectedPalette = uiState.selectedPalette,
             onDismiss = { activeCluster = null },
-            onEditCourse = { name, slots ->
-                editingCourse = name to slots
-            },
+            onEditCourse = { name, slots -> editingCourse = name to slots },
             onDeleteCourse = { name, source -> viewModel.deleteCourseByName(name, source) },
             onColorOverride = { name, hex -> viewModel.setCourseColorOverride(name, hex) },
             onShareCourse = { name, teacher, slots ->
@@ -607,18 +572,15 @@ private fun ExpandableScheduleFab(
     modifier: Modifier = Modifier,
 ) {
     val actions = listOf(
-        FabActionItem("教务同步", Icons.Rounded.Sync, Color(0xFF34C759), 90, onSyncAcademic),
-        FabActionItem("实验同步", Icons.Rounded.Science, Color(0xFFAF52DE), 60, onSyncLab),
+        FabActionItem("同步教务", Icons.Rounded.Sync, Color(0xFF34C759), 90, onSyncAcademic),
+        FabActionItem("同步实验", Icons.Rounded.Science, Color(0xFFAF52DE), 60, onSyncLab),
         FabActionItem("扫码导入", Icons.Rounded.QrCodeScanner, Color(0xFFFF9500), 30, onScanImport),
         FabActionItem("添加课程", Icons.Rounded.Add, Color(0xFF007AFF), 0, onAddCourse),
     )
 
     val rotation by animateFloatAsState(
         targetValue = if (expanded) 45f else 0f,
-        animationSpec = spring(
-            dampingRatio = 0.6f,
-            stiffness = 400f,
-        ),
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 400f),
         label = "fabIconRotation",
     )
 
@@ -640,10 +602,7 @@ private fun ExpandableScheduleFab(
                     ) +
                     scaleIn(
                         initialScale = 0.8f,
-                        animationSpec = spring(
-                            dampingRatio = 0.65f,
-                            stiffness = 420f,
-                        ),
+                        animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
                     ),
                 exit = fadeOut(tween(110)) +
                     slideOutVertically(targetOffsetY = { it / 2 }) +
@@ -656,7 +615,7 @@ private fun ExpandableScheduleFab(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = if (isDark) Color(0xFF26292E) else Color.White,
+                        color = if (isDark) Color(0xFF2C2C2E) else Color.White,
                         shadowElevation = 6.dp,
                     ) {
                         Text(
@@ -664,6 +623,8 @@ private fun ExpandableScheduleFab(
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                         )
                     }
@@ -691,19 +652,20 @@ private fun ExpandableScheduleFab(
             }
         }
 
-        val primaryBlue = Color(0xFF007AFF)
+        val primaryBlue = MaterialTheme.colorScheme.primary
+        // Apply bounceClickable BEFORE shadow so the shadow scales cleanly with the button
         Box(
             modifier = Modifier
                 .size(56.dp)
+                .bounceClickable(scaleDown = 0.89f, onClick = onToggle)
                 .shadow(
                     elevation = 12.dp,
                     shape = CircleShape,
-                    ambientColor = primaryBlue.copy(alpha = 0.4f),
-                    spotColor = primaryBlue.copy(alpha = 0.4f),
+                    ambientColor = primaryBlue.copy(alpha = 0.38f),
+                    spotColor = primaryBlue.copy(alpha = 0.38f),
                 )
                 .clip(CircleShape)
-                .background(primaryBlue)
-                .bounceClickable(scaleDown = 0.9f, onClick = onToggle),
+                .background(primaryBlue),
             contentAlignment = Alignment.Center,
         ) {
             Icon(

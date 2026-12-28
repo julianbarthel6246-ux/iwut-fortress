@@ -1,8 +1,5 @@
 package dev.iwut.fortress.ui
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -13,63 +10,62 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
-import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONArray
 import org.json.JSONObject
 
 private val FortressLightColors = lightColorScheme(
     primary = Color(0xFF007AFF),
     onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFDBEAFE),
-    onPrimaryContainer = Color(0xFF0A2E5C),
+    primaryContainer = Color(0xFFE5F1FF),
+    onPrimaryContainer = Color(0xFF003D80),
     secondary = Color(0xFF34C759),
     onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFD8F8E1),
-    onSecondaryContainer = Color(0xFF0A3D1B),
+    secondaryContainer = Color(0xFFE1F7E7),
+    onSecondaryContainer = Color(0xFF0D4D20),
     tertiary = Color(0xFFAF52DE),
     onTertiary = Color(0xFFFFFFFF),
-    background = Color(0xFFF5F6F8),
-    onBackground = Color(0xFF11181C),
+    background = Color(0xFFF2F2F7),
+    onBackground = Color(0xFF1C1C1E),
     surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF11181C),
-    surfaceVariant = Color(0xFFEEF0F4),
-    onSurfaceVariant = Color(0xFF687076),
-    outline = Color(0xFFD1D5DB),
-    outlineVariant = Color(0xFFE5E7EB),
-    error = Color(0xFFEF4444),
+    onSurface = Color(0xFF1C1C1E),
+    surfaceVariant = Color(0xFFE5E5EA),
+    onSurfaceVariant = Color(0xFF6C6C70),
+    outline = Color(0xFFC6C6C8),
+    outlineVariant = Color(0xFFD8D8DF),
+    error = Color(0xFFFF3B30),
     onError = Color(0xFFFFFFFF),
-    errorContainer = Color(0xFFFEE2E2),
-    onErrorContainer = Color(0xFF7F1D1D),
+    errorContainer = Color(0xFFFFE5E3),
+    onErrorContainer = Color(0xFF8C1D18),
 )
 
 private val FortressDarkColors = darkColorScheme(
-    primary = Color(0xFF4DA3FF),
-    onPrimary = Color(0xFF00244D),
-    primaryContainer = Color(0xFF1E3A5F),
-    onPrimaryContainer = Color(0xFFD8EBFF),
+    primary = Color(0xFF0A84FF),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFF153152),
+    onPrimaryContainer = Color(0xFFC9E3FF),
     secondary = Color(0xFF30D158),
     onSecondary = Color(0xFF003914),
-    secondaryContainer = Color(0xFF163B24),
-    onSecondaryContainer = Color(0xFFC8F7D4),
+    secondaryContainer = Color(0xFF12361E),
+    onSecondaryContainer = Color(0xFFC6F6D5),
     tertiary = Color(0xFFBF5AF2),
     onTertiary = Color(0xFF3B0757),
-    background = Color(0xFF121315),
-    onBackground = Color(0xFFECEDEE),
+    background = Color(0xFF0E0F11),
+    onBackground = Color(0xFFF2F2F7),
     surface = Color(0xFF1C1E21),
-    onSurface = Color(0xFFECEDEE),
-    surfaceVariant = Color(0xFF26292E),
-    onSurfaceVariant = Color(0xFF9BA1A6),
-    outline = Color(0xFF3E4249),
-    outlineVariant = Color(0xFF2C2F33),
-    error = Color(0xFFF87171),
+    onSurface = Color(0xFFF2F2F7),
+    surfaceVariant = Color(0xFF2C2C2E),
+    onSurfaceVariant = Color(0xFF8E8E93),
+    outline = Color(0xFF48484A),
+    outlineVariant = Color(0xFF38383A),
+    error = Color(0xFFFF453A),
     onError = Color(0xFF5A0B0B),
-    errorContainer = Color(0xFF4C1D1D),
-    onErrorContainer = Color(0xFFFECACA),
+    errorContainer = Color(0xFF4A1B19),
+    onErrorContainer = Color(0xFFFFCFCB),
 )
 
 private val FortressShapes = Shapes(
@@ -85,16 +81,6 @@ fun FortressTheme(
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
-    val view = LocalView.current
-    if (!view.isInEditMode) {
-        SideEffect {
-            val window = view.context.findActivity()?.window ?: return@SideEffect
-            WindowInsetsControllerCompat(window, view).apply {
-                isAppearanceLightStatusBars = !darkTheme
-                isAppearanceLightNavigationBars = !darkTheme
-            }
-        }
-    }
     val colorScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
@@ -109,10 +95,26 @@ fun FortressTheme(
     )
 }
 
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
+/**
+ * Composites [background] at its own alpha (or [opacity] override) over [backdrop]
+ * and returns a crisp readable text color (dark ink on bright blended cards, white otherwise).
+ */
+fun resolveBlendedTextColor(
+    background: Color,
+    backdrop: Color,
+    opacity: Float? = null,
+): Color {
+    val effectiveBg = if (opacity != null) {
+        background.copy(alpha = opacity.coerceIn(0f, 1f))
+    } else {
+        background
+    }
+    val blended = effectiveBg.compositeOver(backdrop)
+    return if (blended.luminance() > 0.30f) {
+        Color(0xFF1C1C1E)
+    } else {
+        Color.White
+    }
 }
 
 private val RGBA_REGEX = Regex(

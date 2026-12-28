@@ -9,10 +9,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -86,12 +88,15 @@ fun CampusScreen(
     onOpenGrades: () -> Unit,
     onOpenExams: () -> Unit,
     onOpenNotifications: () -> Unit,
-    onOpenTools: () -> Unit,
+    onOpenAppearance: () -> Unit,
+    onOpenReminders: () -> Unit,
+    onOpenCalendarWidget: () -> Unit,
     onOpenScanner: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     var portalNotice by remember { mutableStateOf<String?>(null) }
 
     fun openPortalUrl(url: String) {
@@ -192,25 +197,25 @@ fun CampusScreen(
             label = "外观与配色",
             icon = Icons.Rounded.Palette,
             color = Color(0xFF5856D6),
-            onClick = onOpenTools,
+            onClick = onOpenAppearance,
         ),
         FunctionGridItem(
             label = "提醒与勿扰",
             icon = Icons.Rounded.NotificationsPaused,
             color = Color(0xFFFF9500),
-            onClick = onOpenTools,
+            onClick = onOpenReminders,
         ),
         FunctionGridItem(
             label = "日历同步",
             icon = Icons.Rounded.CalendarToday,
             color = Color(0xFF34C759),
-            onClick = onOpenTools,
+            onClick = onOpenCalendarWidget,
         ),
         FunctionGridItem(
             label = "桌面小组件",
             icon = Icons.Rounded.Widgets,
             color = Color(0xFF0EA5E9),
-            onClick = onOpenTools,
+            onClick = onOpenCalendarWidget,
         ),
         FunctionGridItem(
             label = "扫一扫",
@@ -252,14 +257,12 @@ fun CampusScreen(
         )
 
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .navigationBarsPadding(),
+            modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
                 top = 16.dp,
-                bottom = FLOATING_NAV_BAR_CLEARANCE + 24.dp,
+                bottom = navBarBottom + FLOATING_NAV_BAR_CLEARANCE + 24.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -530,12 +533,13 @@ private fun FunctionGridTile(
         Spacer(modifier = Modifier.height(7.dp))
         Text(
             text = item.label,
-            fontSize = 12.sp,
-            lineHeight = 15.sp,
+            fontSize = 11.5.sp,
+            lineHeight = 14.sp,
             fontWeight = FontWeight.Medium,
             color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.Center,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis,
         )
     }

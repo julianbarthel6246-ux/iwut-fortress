@@ -1,32 +1,35 @@
 package dev.iwut.fortress.ui.campus
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sync
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -35,7 +38,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,15 +45,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.iwut.fortress.data.GradeEntity
+import dev.iwut.fortress.ui.components.AppleSubScreenScaffold
+import dev.iwut.fortress.ui.components.FortressBottomSheet
 import dev.iwut.fortress.ui.components.StatusBanner
+import dev.iwut.fortress.ui.components.bounceClickable
 import uniffi.iwut_core.GradeSummary
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GradesScreen(
     uiState: CampusUiState,
@@ -64,6 +71,7 @@ fun GradesScreen(
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedTerm by remember { mutableStateOf<String?>(null) }
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     val terms = remember(uiState.grades) {
         uiState.grades.map { it.term }.filter { it.isNotBlank() }.distinct().sortedDescending()
@@ -89,40 +97,49 @@ fun GradesScreen(
 
     val isSyncing = uiState.syncState is CampusSyncState.Loading
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
-    ) {
-        TopAppBar(
-            navigationIcon = {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
-                }
-            },
-            title = { Text("本科成绩与绩点") },
-            actions = {
-                IconButton(onClick = onSyncGrades, enabled = !isSyncing) {
+    AppleSubScreenScaffold(
+        title = "成绩与绩点",
+        onBack = onBack,
+        modifier = modifier,
+        actions = {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .bounceClickable(enabled = !isSyncing, scaleDown = 0.88f, onClick = onSyncGrades),
+            ) {
+                androidx.compose.foundation.layout.Box(contentAlignment = Alignment.Center) {
                     if (isSyncing) {
-                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                     } else {
-                        Icon(Icons.Rounded.Sync, contentDescription = "同步成绩")
+                        Icon(
+                            imageVector = Icons.Rounded.Sync,
+                            contentDescription = "同步成绩",
+                            modifier = Modifier.size(19.dp),
+                        )
                     }
                 }
-            },
-        )
-
+            }
+        },
+    ) {
         CampusSyncBanner(
             syncState = uiState.syncState,
             onDismiss = onClearSyncState,
-            modifier = Modifier.padding(horizontal = 16.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
         )
 
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .navigationBarsPadding(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                .imePadding(),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = 12.dp,
+                bottom = navBarBottom + 24.dp,
+            ),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item {
@@ -149,6 +166,7 @@ fun GradesScreen(
                             }
                         },
                         singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -164,13 +182,13 @@ fun GradesScreen(
                             FilterChip(
                                 selected = selectedTerm == null,
                                 onClick = { selectedTerm = null },
-                                label = { Text("全部学期") },
+                                label = { Text("全部学期", maxLines = 1, softWrap = false) },
                             )
                             terms.forEach { term ->
                                 FilterChip(
                                     selected = selectedTerm == term,
                                     onClick = { selectedTerm = term },
-                                    label = { Text(term) },
+                                    label = { Text(term, maxLines = 1, softWrap = false) },
                                 )
                             }
                         }
@@ -182,6 +200,7 @@ fun GradesScreen(
                 item {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     ) {
                         Column(
@@ -192,11 +211,7 @@ fun GradesScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = if (uiState.grades.isEmpty()) {
-                                    "暂无本地成绩记录"
-                                } else {
-                                    "没有匹配的课程成绩"
-                                },
+                                text = if (uiState.grades.isEmpty()) "暂无本地成绩记录" else "没有匹配的课程成绩",
                                 style = MaterialTheme.typography.titleMedium,
                             )
                             Text(
@@ -228,12 +243,19 @@ fun GradesScreen(
                                 text = term,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp),
                             )
                             if (termStats != null) {
                                 Text(
                                     text = "GPA ${String.format(Locale.ROOT, "%.3f", termStats.gpa)} · ${String.format(Locale.ROOT, "%.1f", termStats.totalCredits)} 学分",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }
@@ -266,6 +288,7 @@ private fun GradeSummaryCard(
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
     ) {
         Column(
@@ -279,24 +302,37 @@ private fun GradeSummaryCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 12.dp),
+                ) {
                     Text(
                         text = "理工大五分制绩点",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                        maxLines = 1,
+                        softWrap = false,
                     )
                     Text(
                         text = summary?.let { String.format(Locale.ROOT, "%.3f", it.overallGpa) } ?: "--",
                         style = MaterialTheme.typography.headlineMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
                 Button(
                     onClick = onSync,
                     enabled = !isSyncing && hasProfile,
+                    shape = RoundedCornerShape(12.dp),
                 ) {
-                    Text(if (isSyncing) "同步中…" else "同步成绩")
+                    Text(
+                        text = if (isSyncing) "同步中…" else "同步成绩",
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                 }
             }
 
@@ -328,20 +364,26 @@ private fun SummaryMetric(label: String, value: String) {
             text = label,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f),
+            maxLines = 1,
+            softWrap = false,
         )
         Text(
             text = value,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onPrimaryContainer,
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun GradeCourseCard(grade: GradeEntity) {
     Card(
         modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
         Row(
@@ -355,16 +397,18 @@ private fun GradeCourseCard(grade: GradeEntity) {
                 modifier = Modifier
                     .weight(1f)
                     .padding(end = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Text(
                     text = grade.courseName.ifBlank { "未命名课程" },
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                Row(
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     if (grade.courseNature.isNotBlank()) {
                         Surface(
@@ -375,6 +419,8 @@ private fun GradeCourseCard(grade: GradeEntity) {
                                 text = grade.courseNature,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                             )
                         }
@@ -388,6 +434,8 @@ private fun GradeCourseCard(grade: GradeEntity) {
                                 text = grade.retakeLabel,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                             )
                         }
@@ -396,6 +444,9 @@ private fun GradeCourseCard(grade: GradeEntity) {
                         text = "${grade.credits.ifBlank { "0" }} 学分",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(vertical = 2.dp),
                     )
                 }
             }
@@ -406,6 +457,8 @@ private fun GradeCourseCard(grade: GradeEntity) {
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    softWrap = false,
                 )
                 Text(
                     text = grade.gradePoint?.let {
@@ -413,6 +466,8 @@ private fun GradeCourseCard(grade: GradeEntity) {
                     } ?: "无绩点",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
         }
@@ -430,13 +485,13 @@ internal fun CampusSyncBanner(
             message = syncState.message,
             isError = false,
             onDismiss = onDismiss,
-            modifier = modifier.padding(bottom = 6.dp),
+            modifier = modifier.padding(bottom = 4.dp),
         )
         is CampusSyncState.Error -> StatusBanner(
             message = syncState.message,
             isError = true,
             onDismiss = onDismiss,
-            modifier = modifier.padding(bottom = 6.dp),
+            modifier = modifier.padding(bottom = 4.dp),
         )
         else -> Unit
     }
@@ -449,42 +504,54 @@ internal fun CampusSmsChallengeDialog(
     onDismiss: () -> Unit,
 ) {
     var code by remember(challenge.phoneTail) { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("统一认证短信验证") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "请输入发送至尾号 ${challenge.phoneTail} 手机号的短信验证码。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                challenge.errorMessage?.let { msg ->
-                    Text(
-                        text = msg,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-                OutlinedTextField(
-                    value = code,
-                    onValueChange = { code = it },
-                    label = { Text("短信验证码") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+    FortressBottomSheet(
+        title = "短信验证",
+        onDismiss = onDismiss,
+        scrollable = true,
+    ) {
+        Text(
+            text = "请输入发送至尾号 ${challenge.phoneTail} 手机号的短信验证码。",
+            fontSize = 13.5.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        challenge.errorMessage?.let { msg ->
+            Text(
+                text = msg,
+                fontSize = 12.5.sp,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+        OutlinedTextField(
+            value = code,
+            onValueChange = { code = it },
+            label = { Text("短信验证码") },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OutlinedButton(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp),
+                shape = RoundedCornerShape(14.dp),
+                onClick = onDismiss,
+            ) {
+                Text("取消", maxLines = 1, softWrap = false)
             }
-        },
-        dismissButton = {
-            OutlinedButton(onClick = onDismiss) {
-                Text("取消")
+            Button(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp),
+                shape = RoundedCornerShape(14.dp),
+                onClick = { onSubmit(code) },
+            ) {
+                Text("提交验证", maxLines = 1, softWrap = false)
             }
-        },
-        confirmButton = {
-            Button(onClick = { onSubmit(code) }) {
-                Text("提交验证")
-            }
-        },
-    )
+        }
+    }
 }

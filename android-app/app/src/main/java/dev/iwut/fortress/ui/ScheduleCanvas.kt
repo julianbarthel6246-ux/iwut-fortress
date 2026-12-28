@@ -9,12 +9,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -64,6 +67,18 @@ import kotlin.math.roundToInt
 private val TIME_AXIS_WIDTH = 44.dp
 private val ROW_HEIGHT = 60.dp
 
+/**
+ * Extracts a compact day-of-month string (e.g. `"28"`) from a full header date label (`"12/28"` or `"28"`).
+ */
+internal fun compactDayNumber(dateLabel: String): String =
+    dateLabel.substringAfterLast('/').trim()
+
+internal fun weekHeaderMonthLabel(termStartDate: String, currentWeek: Int): String {
+    val startDate = CampusTime.parseLocalDateStrict(termStartDate) ?: return "${currentWeek}周"
+    val monday = startDate.plusDays(((currentWeek - 1) * 7).toLong())
+    return "${monday.monthValue}月"
+}
+
 @Composable
 fun ScheduleGrid(
     courses: List<CourseEntity>,
@@ -79,6 +94,7 @@ fun ScheduleGrid(
     val density = LocalDensity.current
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val canvasBg = if (isDark) Color(0xFF151718) else Color.White
+    val navBarBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     val activeInWeek = remember(courses, currentWeek) {
         courses.filter {
@@ -97,6 +113,9 @@ fun ScheduleGrid(
     val headers = remember(termStartDate, currentWeek, nowMs) {
         buildWeekHeaders(termStartDate, currentWeek, nowMs)
     }
+    val cornerLabel = remember(termStartDate, currentWeek) {
+        weekHeaderMonthLabel(termStartDate, currentWeek)
+    }
     val resolvedPalette = remember(selectedPalette) {
         ResolvedPalette.from(selectedPalette)
     }
@@ -107,7 +126,7 @@ fun ScheduleGrid(
 
     val gridLineColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
     val todayTint = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.07f else 0.04f)
-    val indicatorColor = Color(0xFFEF4444)
+    val indicatorColor = Color(0xFFFF3B30)
     val cornerRadius = settings.cardCornerRadiusDp.coerceIn(0f, 24f).dp
     val totalGridHeight = ROW_HEIGHT * sections.size
     val scrollState = rememberScrollState()
@@ -134,16 +153,16 @@ fun ScheduleGrid(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(canvasBg.copy(alpha = 0.3f)),
+                    .background(canvasBg.copy(alpha = 0.28f)),
             )
         }
 
         Column(modifier = Modifier.fillMaxSize()) {
-            // Day + exact CST date header row
+            // Crisp weekday + compact day-number header row (zero wrapping on 360dp phones)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(canvasBg.copy(alpha = if (wallpaperBitmap != null) 0.86f else 1f))
+                    .background(canvasBg.copy(alpha = if (wallpaperBitmap != null) 0.88f else 1f))
                     .padding(vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -152,13 +171,16 @@ fun ScheduleGrid(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "${currentWeek}周",
-                        fontSize = 10.sp,
+                        text = cornerLabel,
+                        fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
                 headers.forEach { header ->
+                    val dayNum = compactDayNumber(header.dateLabel)
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -175,10 +197,13 @@ fun ScheduleGrid(
                             } else {
                                 MaterialTheme.colorScheme.onSurface
                             },
+                            maxLines = 1,
+                            softWrap = false,
                         )
-                        if (header.dateLabel.isNotEmpty()) {
+                        if (dayNum.isNotEmpty()) {
                             Box(
                                 modifier = Modifier
+                                    .size(22.dp)
                                     .clip(CircleShape)
                                     .background(
                                         if (header.isToday) {
@@ -186,19 +211,20 @@ fun ScheduleGrid(
                                         } else {
                                             Color.Transparent
                                         },
-                                    )
-                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                                    ),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = header.dateLabel,
-                                    fontSize = 10.sp,
-                                    fontWeight = if (header.isToday) FontWeight.SemiBold else FontWeight.Normal,
+                                    text = dayNum,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = if (header.isToday) FontWeight.Bold else FontWeight.Normal,
                                     color = if (header.isToday) {
                                         Color.White
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant
                                     },
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }
@@ -223,14 +249,14 @@ fun ScheduleGrid(
                         .fillMaxWidth()
                         .height(totalGridHeight),
                 ) {
-                    // Left section & time axis
+                    // Left section & time axis (maxLines=1 + softWrap=false prevents overflow)
                     Column(
                         modifier = Modifier
                             .width(TIME_AXIS_WIDTH)
                             .fillMaxHeight()
                             .background(
                                 canvasBg.copy(
-                                    alpha = if (wallpaperBitmap != null) 0.72f else 0.95f,
+                                    alpha = if (wallpaperBitmap != null) 0.78f else 0.96f,
                                 ),
                             ),
                     ) {
@@ -240,7 +266,7 @@ fun ScheduleGrid(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(ROW_HEIGHT)
-                                    .padding(horizontal = 2.dp),
+                                    .padding(horizontal = 1.dp),
                                 verticalArrangement = Arrangement.Center,
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
@@ -249,26 +275,32 @@ fun ScheduleGrid(
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                                 if (st != null) {
                                     Text(
                                         text = st.start,
-                                        fontSize = 9.sp,
+                                        fontSize = 8.5.sp,
                                         lineHeight = 10.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        softWrap = false,
                                     )
                                     Text(
                                         text = st.end,
-                                        fontSize = 9.sp,
+                                        fontSize = 8.5.sp,
                                         lineHeight = 10.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        softWrap = false,
                                     )
                                 }
                             }
                         }
                     }
 
-                    // 7-day grid canvas + placed course clusters
+                    // 7-day grid canvas + placed course clusters + top-layer time indicator
                     val renderedEntries = remember(clusters, sections) {
                         clusters.mapNotNull { cluster ->
                             val bounds = clusterRowBounds(cluster, sections) ?: return@mapNotNull null
@@ -277,12 +309,14 @@ fun ScheduleGrid(
                     }
                     val strokePx = with(density) { 0.8.dp.toPx() }
                     val hairlinePx = with(density) { 2.dp.toPx() }
+                    val dotInsetPx = with(density) { 4.dp.toPx() }
 
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight(),
                     ) {
+                        // Background grid lines + today highlight
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             val cols = 7
                             val colW = size.width / cols
@@ -311,30 +345,19 @@ fun ScheduleGrid(
                                     strokeWidth = strokePx,
                                 )
                             }
-                            if (todayDayIndex >= 0 && currentTimeRow != null) {
-                                val y = currentTimeRow * rowH
-                                drawLine(
-                                    color = indicatorColor,
-                                    start = Offset(todayDayIndex * colW, y),
-                                    end = Offset((todayDayIndex + 1) * colW, y),
-                                    strokeWidth = hairlinePx,
-                                )
-                                drawCircle(
-                                    color = indicatorColor,
-                                    radius = hairlinePx * 2f,
-                                    center = Offset(todayDayIndex * colW, y),
-                                )
-                            }
                         }
 
+                        // Course cards layer
                         Layout(
                             content = {
-                                renderedEntries.forEach { (cluster, _) ->
+                                renderedEntries.forEach { (cluster, bounds) ->
                                     CourseClusterCard(
                                         cluster = cluster,
                                         palette = resolvedPalette,
                                         opacity = settings.cardOpacity,
+                                        backdrop = canvasBg,
                                         cornerRadius = cornerRadius,
+                                        rowSpan = (bounds.second - bounds.first).coerceAtLeast(1),
                                         onClick = { onClusterClick(cluster) },
                                     )
                                 }
@@ -366,6 +389,28 @@ fun ScheduleGrid(
                                 }
                             }
                         }
+
+                        // Overlay current-time indicator drawn ABOVE course cards (never hidden behind cards or clipped on Monday)
+                        if (todayDayIndex >= 0 && currentTimeRow != null) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val colW = size.width / 7f
+                                val rowH = size.height / sections.size.coerceAtLeast(1)
+                                val y = currentTimeRow * rowH
+                                val startX = todayDayIndex * colW
+                                val dotX = if (todayDayIndex == 0) startX + dotInsetPx else startX
+                                drawLine(
+                                    color = indicatorColor,
+                                    start = Offset(startX, y),
+                                    end = Offset((todayDayIndex + 1) * colW, y),
+                                    strokeWidth = hairlinePx,
+                                )
+                                drawCircle(
+                                    color = indicatorColor,
+                                    radius = dotInsetPx,
+                                    center = Offset(dotX, y),
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -373,8 +418,7 @@ fun ScheduleGrid(
                 Spacer(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .height(FLOATING_NAV_BAR_CLEARANCE + 24.dp),
+                        .height(navBarBottomPadding + FLOATING_NAV_BAR_CLEARANCE + 24.dp),
                 )
             }
         }
@@ -386,18 +430,17 @@ private fun CourseClusterCard(
     cluster: CourseSlotCluster,
     palette: ResolvedPalette,
     opacity: Float,
+    backdrop: Color,
     cornerRadius: Dp,
+    rowSpan: Int,
     onClick: () -> Unit,
 ) {
     val primary = cluster.courses.first()
     val bg = resolveCourseColor(primary.name, palette, opacity)
-    val textColor = if (bg.copy(alpha = 1f).luminance() > 0.58f) {
-        Color(0xFF11181C)
-    } else {
-        Color.White
-    }
+    val textColor = resolveBlendedTextColor(background = bg, backdrop = backdrop)
     val extraCount = cluster.courses.size - 1
     val isLab = primary.source == CourseSource.LAB
+    val isCompact = rowSpan <= 1
 
     Box(
         modifier = Modifier
@@ -406,29 +449,29 @@ private fun CourseClusterCard(
             .bounceClickable(scaleDown = 0.96f, haptic = false, onClick = onClick)
             .clip(RoundedCornerShape(cornerRadius))
             .background(bg)
-            .padding(horizontal = 4.dp, vertical = 5.dp),
+            .padding(horizontal = if (isCompact) 3.dp else 4.dp, vertical = if (isCompact) 3.dp else 5.dp),
     ) {
         Column(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(if (isCompact) 0.dp else 1.5.dp)) {
                 Text(
                     text = primary.name,
                     color = textColor,
-                    fontSize = 10.5.sp,
-                    lineHeight = 12.5.sp,
+                    fontSize = if (isCompact) 10.sp else 10.5.sp,
+                    lineHeight = if (isCompact) 11.5.sp else 13.sp,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 3,
+                    maxLines = if (isCompact) 2 else 3,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (primary.room.isNotBlank()) {
+                if (primary.room.isNotBlank() && (!isCompact || (!isLab && extraCount == 0))) {
                     Text(
                         text = "@${primary.room}",
-                        color = textColor.copy(alpha = 0.9f),
-                        fontSize = 9.5.sp,
-                        lineHeight = 11.sp,
-                        maxLines = 2,
+                        color = textColor.copy(alpha = 0.88f),
+                        fontSize = if (isCompact) 8.5.sp else 9.sp,
+                        lineHeight = if (isCompact) 10.sp else 11.sp,
+                        maxLines = if (isCompact) 1 else 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -442,7 +485,7 @@ private fun CourseClusterCard(
                 ) {
                     if (isLab) {
                         Surface(
-                            color = Color.Black.copy(alpha = 0.22f),
+                            color = Color.Black.copy(alpha = 0.24f),
                             shape = RoundedCornerShape(4.dp),
                         ) {
                             Text(
@@ -450,13 +493,15 @@ private fun CourseClusterCard(
                                 color = Color.White,
                                 fontSize = 8.sp,
                                 lineHeight = 9.sp,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp),
                             )
                         }
                     }
                     if (extraCount > 0) {
                         Surface(
-                            color = Color(0xFFEF4444),
+                            color = Color(0xFFFF3B30),
                             shape = RoundedCornerShape(4.dp),
                         ) {
                             Text(
@@ -466,6 +511,8 @@ private fun CourseClusterCard(
                                 lineHeight = 9.sp,
                                 fontWeight = FontWeight.Bold,
                                 textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp),
                             )
                         }
