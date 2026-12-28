@@ -10,6 +10,7 @@ import dev.iwut.fortress.security.KeyBackend
 import dev.iwut.fortress.security.PanicWipeManager
 import dev.iwut.fortress.security.SessionLockManager
 import dev.iwut.fortress.security.StrongBoxVault
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -41,6 +42,7 @@ class SecurityViewModel(
     private val onRefreshWidgets: () -> Unit = {},
     private val onWipeCompleted: () -> Unit = {},
     initialWipeNotice: Boolean = false,
+    private val executeWipe: suspend () -> Unit = { panicWipeManager.executeFullWipe() },
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -58,6 +60,12 @@ class SecurityViewModel(
     private val observerJobs = mutableListOf<Job>()
 
     init {
+        startObservers()
+    }
+
+    private fun startObservers() {
+        observerJobs.forEach { it.cancel() }
+        observerJobs.clear()
         observerJobs += viewModelScope.launch {
             repository.dao.observeProfile().collect { profile ->
                 _uiState.update { it.copy(profile = profile) }
@@ -68,6 +76,12 @@ class SecurityViewModel(
                 _uiState.update { it.copy(settings = settings ?: AppSettingsEntity()) }
             }
         }
+    }
+
+    override fun onCleared() {
+        observerJobs.forEach { it.cancel() }
+        observerJobs.clear()
+        super.onCleared()
     }
 
     fun refreshVaultStatus() {
@@ -319,7 +333,7 @@ class SecurityViewModel(
                 observerJobs.forEach { it.cancel() }
                 observerJobs.clear()
 
-                panicWipeManager.executeFullWipe()
+                executeWipe()
                 sessionLock.refreshStateAfterDisableOrReset()
 
                 _uiState.value = SecurityUiState(
@@ -335,7 +349,10 @@ class SecurityViewModel(
                     feedbackMessage = "所有本地加密数据、密钥与凭据已销毁",
                 )
                 onWipeCompleted()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
+                startObservers()
                 _uiState.update {
                     it.copy(
                         isWiping = false,

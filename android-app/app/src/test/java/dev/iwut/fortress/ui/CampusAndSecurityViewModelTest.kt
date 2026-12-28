@@ -21,6 +21,7 @@ import dev.iwut.fortress.security.StrongBoxVault
 import dev.iwut.fortress.ui.campus.CampusViewModel
 import dev.iwut.fortress.ui.campus.OfficialPortals
 import dev.iwut.fortress.ui.security.SecurityViewModel
+import dev.iwut.fortress.ui.tools.ToolsViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -300,6 +301,125 @@ class CampusAndSecurityViewModelTest {
         assertFalse(stateAfter.biometricLockEnabled)
     }
 
+    @Test
+    fun test_security_viewmodel_strict_tls_pinning_propagates_to_bridge() = runTest {
+        val bridge = FakeCampusBridge()
+        val sessionLock = SessionLockManager(vault = vault, scope = this)
+        val repo = CampusRepository(
+            db = db,
+            vault = vault,
+            sessionLock = sessionLock,
+            bridge = bridge,
+        )
+        repo.ensureDefaults()
+        val panicWipeManager = PanicWipeManager(
+            context = context,
+            vault = vault,
+            sessionLock = sessionLock,
+        )
+        val viewModel = SecurityViewModel(
+            repository = repo,
+            vault = vault,
+            sessionLock = sessionLock,
+            panicWipeManager = panicWipeManager,
+        )
+        awaitUntil { viewModel.uiState.value.settings.strictTlsPinning }
+
+        viewModel.setStrictTlsPinning(false)
+        awaitUntil { !viewModel.uiState.value.settings.strictTlsPinning }
+
+        assertEquals(listOf(false), bridge.strictPinningCalls)
+        assertFalse(db.campusDao().getSettings()!!.strictTlsPinning)
+    }
+
+    @Test
+    fun test_security_viewmodel_failed_panic_wipe_keeps_observers_active() = runTest {
+        val bridge = FakeCampusBridge()
+        val sessionLock = SessionLockManager(vault = vault, scope = this)
+        val repo = CampusRepository(
+            db = db,
+            vault = vault,
+            sessionLock = sessionLock,
+            bridge = bridge,
+        )
+        repo.ensureDefaults()
+        val panicWipeManager = PanicWipeManager(
+            context = context,
+            vault = vault,
+            sessionLock = sessionLock,
+        )
+        val viewModel = SecurityViewModel(
+            repository = repo,
+            vault = vault,
+            sessionLock = sessionLock,
+            panicWipeManager = panicWipeManager,
+            executeWipe = { error("simulated wipe failure") },
+        )
+        awaitUntil { viewModel.uiState.value.settings.flagSecureEnabled }
+
+        viewModel.executePanicWipe()
+        awaitUntil { !viewModel.uiState.value.isWiping && viewModel.uiState.value.errorMessage != null }
+        assertFalse(viewModel.uiState.value.wipeCompleted)
+
+        // Subsequent DB profile & settings updates must still flow into SecurityViewModel.
+        db.campusDao().upsertProfile(
+            UserProfileEntity(
+                studentId = "20239999",
+                name = "仍可观察",
+                cardId = "54321",
+                college = "计算机学院",
+                eduLevel = "本科",
+                academicSystem = AcademicSystem.BACHELOR.name,
+                termCode = "2025-2026-2",
+                termStartDate = "2026-03-02",
+                lastSyncedAt = 123L,
+            ),
+        )
+        db.campusDao().upsertSettings(
+            AppSettingsEntity(flagSecureEnabled = false),
+        )
+        awaitUntil {
+            viewModel.uiState.value.profile?.studentId == "20239999" &&
+                !viewModel.uiState.value.settings.flagSecureEnabled
+        }
+    }
+
+    @Test
+    fun test_tools_viewmodel_unrelated_settings_update_preserves_calendar_selection() = runTest {
+        val bridge = FakeCampusBridge()
+        val sessionLock = SessionLockManager(vault = vault, scope = this)
+        val repo = CampusRepository(
+            db = db,
+            vault = vault,
+            sessionLock = sessionLock,
+            bridge = bridge,
+        )
+        repo.ensureDefaults()
+
+        val viewModel = ToolsViewModel(
+            appContext = context,
+            repository = repo,
+        )
+        // Wait for initial Room collectors to emit (palettes + settings).
+        awaitUntil { viewModel.uiState.value.palettes.isNotEmpty() }
+
+        // User checks an additional calendar without saving yet.
+        viewModel.toggleCalendarSelection(42L)
+        assertEquals(setOf(-1L, 42L), viewModel.uiState.value.selectedCalendarIds)
+
+        // An unrelated settings update emits the same syncedCalendarIdsJson ("[]").
+        viewModel.setShowMiddaySections(true)
+        awaitUntil { viewModel.uiState.value.settings.showMiddaySections }
+
+        assertEquals(setOf(-1L, 42L), viewModel.uiState.value.selectedCalendarIds)
+
+        // Changing syncedCalendarIdsJson still updates selectedCalendarIds.
+        db.campusDao().upsertSettings(
+            db.campusDao().getSettings()!!.copy(syncedCalendarIdsJson = "[99]"),
+        )
+        awaitUntil { viewModel.uiState.value.selectedCalendarIds == setOf(99L) }
+    }
+
     private fun awaitUntil(timeoutMs: Long = 5_000L, predicate: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
@@ -352,6 +472,7 @@ class CampusAndSecurityViewModelTest {
 
     private class FakeCampusBridge : CampusProtocolBridge {
         var clearSessionCalled: Boolean = false
+        val strictPinningCalls: MutableList<Boolean> = mutableListOf()
 
         override suspend fun bindProfile(username: ByteArray, password: ByteArray): StudentProfile =
             error("unused")
@@ -413,7 +534,9 @@ class CampusAndSecurityViewModelTest {
             account: String?,
         ) = Unit
 
-        override suspend fun setStrictPinning(enabled: Boolean) = Unit
+        override suspend fun setStrictPinning(enabled: Boolean) {
+            strictPinningCalls += enabled
+        }
 
         override fun dedupeCourses(courses: List<CourseItem>): List<CourseItem> = courses
 

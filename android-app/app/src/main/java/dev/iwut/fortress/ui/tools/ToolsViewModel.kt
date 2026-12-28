@@ -53,6 +53,9 @@ class ToolsViewModel(
     private val repository: CampusRepository,
 ) : ViewModel() {
 
+    private var lastAppliedSyncedCalendarIdsJson: String? = null
+    private var userModifiedCalendarSelection: Boolean = false
+
     private val _uiState = MutableStateFlow(ToolsUiState())
     val uiState: StateFlow<ToolsUiState> = _uiState.asStateFlow()
 
@@ -67,15 +70,29 @@ class ToolsViewModel(
         viewModelScope.launch {
             repository.dao.observeSettings().collect { settings ->
                 val resolved = settings ?: AppSettingsEntity()
-                val syncedIds = parseSyncedCalendarIds(resolved.syncedCalendarIdsJson)
+                val previousJson = lastAppliedSyncedCalendarIdsJson
+                val nextSelectedCalendarIds = when {
+                    previousJson == null -> {
+                        lastAppliedSyncedCalendarIdsJson = resolved.syncedCalendarIdsJson
+                        if (!userModifiedCalendarSelection) {
+                            parseSyncedCalendarIds(resolved.syncedCalendarIdsJson)
+                                .ifEmpty { setOf(CalendarSyncManager.LOCAL_CALENDAR_ID) }
+                        } else {
+                            null
+                        }
+                    }
+                    resolved.syncedCalendarIdsJson != previousJson -> {
+                        lastAppliedSyncedCalendarIdsJson = resolved.syncedCalendarIdsJson
+                        userModifiedCalendarSelection = false
+                        parseSyncedCalendarIds(resolved.syncedCalendarIdsJson)
+                            .ifEmpty { setOf(CalendarSyncManager.LOCAL_CALENDAR_ID) }
+                    }
+                    else -> null
+                }
                 _uiState.update { state ->
                     state.copy(
                         settings = resolved,
-                        selectedCalendarIds = if (syncedIds.isNotEmpty()) {
-                            syncedIds
-                        } else {
-                            state.selectedCalendarIds.ifEmpty { setOf(CalendarSyncManager.LOCAL_CALENDAR_ID) }
-                        },
+                        selectedCalendarIds = nextSelectedCalendarIds ?: state.selectedCalendarIds,
                     )
                 }
             }
@@ -208,9 +225,11 @@ class ToolsViewModel(
     fun clearWallpaper() {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
-                val file = File(File(appContext.filesDir, PanicWipeManager.WALLPAPERS_DIR), WALLPAPER_FILE_NAME)
-                if (file.exists()) {
-                    runCatching { file.delete() }
+                val dir = File(appContext.filesDir, PanicWipeManager.WALLPAPERS_DIR)
+                if (dir.exists()) {
+                    dir.listFiles()?.forEach { file ->
+                        runCatching { file.delete() }
+                    }
                 }
             }
             updateSettingsInternal { it.copy(wallpaperUri = null) }
@@ -285,6 +304,7 @@ class ToolsViewModel(
     }
 
     fun toggleCalendarSelection(calendarId: Long) {
+        userModifiedCalendarSelection = true
         _uiState.update { state ->
             val next = state.selectedCalendarIds.toMutableSet()
             if (!next.add(calendarId)) {
@@ -407,6 +427,6 @@ class ToolsViewModel(
     }
 
     companion object {
-        const val WALLPAPER_FILE_NAME = "bg.img"
+        const val WALLPAPER_FILE_PREFIX = "bg_"
     }
 }

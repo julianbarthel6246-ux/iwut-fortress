@@ -27,6 +27,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -139,7 +140,7 @@ private fun FortressRoot(
     var selectedTab by remember { mutableIntStateOf(0) }
     var campusRoute by remember { mutableStateOf(CampusRoute.HUB) }
     var repository by remember { mutableStateOf<CampusRepository?>(null) }
-    var repoGeneration by remember { mutableIntStateOf(0) }
+    var repoGeneration by rememberSaveable { mutableIntStateOf(0) }
     var showWipedBanner by remember { mutableStateOf(false) }
     var initError by remember { mutableStateOf<String?>(null) }
     val lockState by app.sessionLock.lockState.collectAsState()
@@ -219,10 +220,12 @@ private fun FortressRoot(
                     panicWipeManager = app.panicWipeManager,
                     onRefreshWidgets = { WidgetAlarmReceiver.refreshAllAndSchedule(app) },
                     onWipeCompleted = {
+                        onApplyFlagSecure(true)
                         campusRoute = CampusRoute.HUB
                         showWipedBanner = true
                         initError = null
                         repository = null
+                        activity.viewModelStore.clear()
                         repoGeneration += 1
                     },
                     initialWipeNotice = showWipedBanner,

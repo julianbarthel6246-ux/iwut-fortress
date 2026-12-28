@@ -1117,19 +1117,36 @@ private fun openExactAlarmSettings(context: Context) {
     }
 }
 
-private fun copyWallpaperToPrivateStorage(context: Context, pickedUri: Uri): String? = runCatching {
+private fun copyWallpaperToPrivateStorage(context: Context, pickedUri: Uri): String? {
     val dir = File(context.filesDir, PanicWipeManager.WALLPAPERS_DIR).apply { mkdirs() }
-    val tempFile = File(dir, "bg.tmp")
-    val targetFile = File(dir, ToolsViewModel.WALLPAPER_FILE_NAME)
-    context.contentResolver.openInputStream(pickedUri)?.use { input ->
-        tempFile.outputStream().use { output ->
-            input.copyTo(output)
+    val stamp = System.currentTimeMillis()
+    var suffix = 0
+    var targetFile = File(dir, "bg_${stamp}.img")
+    while (targetFile.exists()) {
+        suffix += 1
+        targetFile = File(dir, "bg_${stamp}_${suffix}.img")
+    }
+    val tempFile = File(dir, "${targetFile.nameWithoutExtension}.tmp")
+    return try {
+        val input = context.contentResolver.openInputStream(pickedUri) ?: return null
+        input.use { src ->
+            tempFile.outputStream().use { dst ->
+                src.copyTo(dst)
+            }
         }
-    } ?: return null
-    if (targetFile.exists()) targetFile.delete()
-    check(tempFile.renameTo(targetFile)) { "Wallpaper rename failed" }
-    Uri.fromFile(targetFile).toString()
-}.getOrNull()
+        check(tempFile.renameTo(targetFile)) { "Wallpaper rename failed" }
+        // Clean up older wallpaper files only after the new file is atomically in place.
+        dir.listFiles()?.forEach { file ->
+            if (file != targetFile && (file.name == "bg.img" || (file.name.startsWith("bg_") && file.name.endsWith(".img")))) {
+                runCatching { file.delete() }
+            }
+        }
+        Uri.fromFile(targetFile).toString()
+    } catch (_: Exception) {
+        runCatching { tempFile.delete() }
+        null
+    }
+}
 
 private fun decodePreviewBitmap(context: Context, uriString: String): Bitmap? = runCatching {
     val uri = Uri.parse(uriString)
