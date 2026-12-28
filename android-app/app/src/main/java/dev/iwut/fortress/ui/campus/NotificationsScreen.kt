@@ -1,5 +1,13 @@
 package dev.iwut.fortress.ui.campus
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -17,7 +25,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DoneAll
@@ -42,6 +49,7 @@ import dev.iwut.fortress.data.AcademicNotificationEntity
 import dev.iwut.fortress.notification.CampusTime
 import dev.iwut.fortress.ui.components.AppleConfirmSheet
 import dev.iwut.fortress.ui.components.AppleSubScreenScaffold
+import dev.iwut.fortress.ui.components.SquircleShape
 import dev.iwut.fortress.ui.components.bounceClickable
 import org.json.JSONArray
 import org.json.JSONObject
@@ -72,8 +80,12 @@ fun NotificationsScreen(
                 Surface(
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(
+                        0.5.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                    ),
                     modifier = Modifier
-                        .size(32.dp)
+                        .size(34.dp)
                         .clip(CircleShape)
                         .bounceClickable(scaleDown = 0.88f, onClick = onMarkAllRead),
                 ) {
@@ -90,9 +102,13 @@ fun NotificationsScreen(
                 Surface(
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(
+                        0.5.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                    ),
                     modifier = Modifier
-                        .padding(start = 4.dp)
-                        .size(32.dp)
+                        .padding(start = 6.dp)
+                        .size(34.dp)
                         .clip(CircleShape)
                         .bounceClickable(scaleDown = 0.88f) { confirmClear = true },
                 ) {
@@ -134,6 +150,7 @@ fun NotificationsScreen(
                 items(notifications, key = { it.id }) { notice ->
                     NotificationCard(
                         notice = notice,
+                        modifier = Modifier.animateItem(),
                         onClick = {
                             if (!notice.isRead) {
                                 onMarkRead(notice.id)
@@ -163,6 +180,7 @@ fun NotificationsScreen(
 @Composable
 private fun NotificationCard(
     notice: AcademicNotificationEntity,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val timeText = remember(notice.createdAtMs) {
@@ -173,10 +191,14 @@ private fun NotificationCard(
     val detailLines = remember(notice.detailJson) { parseDetailLines(notice.detailJson) }
 
     Card(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(16.dp),
+            .bounceClickable(scaleDown = 0.985f, onClick = onClick),
+        shape = SquircleShape(16.dp),
+        border = BorderStroke(
+            0.5.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+        ),
         colors = CardDefaults.cardColors(
             containerColor = if (notice.isRead) {
                 MaterialTheme.colorScheme.surface
@@ -203,7 +225,11 @@ private fun NotificationCard(
                         .weight(1f)
                         .padding(end = 10.dp),
                 ) {
-                    if (!notice.isRead) {
+                    AnimatedVisibility(
+                        visible = !notice.isRead,
+                        enter = expandVertically(spring(stiffness = 460f)) + fadeIn(tween(140)),
+                        exit = shrinkVertically(spring(stiffness = 460f)) + fadeOut(tween(120)),
+                    ) {
                         Box(
                             modifier = Modifier
                                 .size(8.dp)

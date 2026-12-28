@@ -8,19 +8,34 @@ object BuiltinPalettes {
     private fun colors(vararg values: String): String =
         JSONArray().apply { values.forEach { put(it) } }.toString()
 
+    internal val LEGACY_DEFAULT_COLORS_JSON: String = colors(
+        "rgba(91,155,213,0.75)",
+        "rgba(112,173,71,0.75)",
+        "rgba(237,125,49,0.75)",
+        "rgba(168,85,247,0.75)",
+        "rgba(236,72,153,0.75)",
+        "rgba(20,184,166,0.75)",
+        "rgba(245,158,11,0.75)",
+        "rgba(99,102,241,0.75)",
+    )
+
+    internal val DEFAULT_COLORS_JSON: String = colors(
+        "#3474D4",
+        "#1F8267",
+        "#C24F36",
+        "#6254C9",
+        "#BC4372",
+        "#207A9E",
+        "#AE6516",
+        "#3E7E42",
+        "#874CAC",
+        "#405CBA",
+    )
+
     val ALL: List<PaletteEntity> = listOf(
         PaletteEntity(
             name = "默认",
-            colorsJson = colors(
-                "rgba(91,155,213,0.75)",
-                "rgba(112,173,71,0.75)",
-                "rgba(237,125,49,0.75)",
-                "rgba(168,85,247,0.75)",
-                "rgba(236,72,153,0.75)",
-                "rgba(20,184,166,0.75)",
-                "rgba(245,158,11,0.75)",
-                "rgba(99,102,241,0.75)",
-            ),
+            colorsJson = DEFAULT_COLORS_JSON,
             overridesJson = "{}",
             isBuiltin = true,
             isSelected = true,

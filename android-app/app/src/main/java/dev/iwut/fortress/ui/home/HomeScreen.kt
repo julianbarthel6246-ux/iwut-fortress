@@ -79,7 +79,9 @@ import dev.iwut.fortress.notification.CampusTime
 import dev.iwut.fortress.notification.ExamStatus
 import dev.iwut.fortress.ui.campus.CampusUiState
 import dev.iwut.fortress.ui.components.FLOATING_NAV_BAR_CLEARANCE
+import dev.iwut.fortress.ui.components.SquircleShape
 import dev.iwut.fortress.ui.components.bounceClickable
+import dev.iwut.fortress.ui.components.staggeredEntrance
 import dev.iwut.fortress.ui.schedule.ResolvedPalette
 import dev.iwut.fortress.ui.schedule.ScheduleUiState
 import dev.iwut.fortress.ui.schedule.resolveCourseColor
@@ -370,6 +372,7 @@ fun HomeScreen(
             val activeIndex = remember(items, nowMs, isToday) {
                 if (!isToday) -1 else items.indexOfFirst { it.endMs > nowMs }
             }
+            val seenCourseKeys = remember(page) { mutableSetOf<String>() }
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -405,6 +408,8 @@ fun HomeScreen(
                             } else {
                                 null
                             }
+                            val itemKey = "${page}-${item.course.id}"
+                            val alreadySeen = !seenCourseKeys.add(itemKey)
                             HomeCourseCard(
                                 item = item,
                                 accentColor = resolveCourseColor(item.course.name, resolvedPalette, 1f),
@@ -412,6 +417,11 @@ fun HomeScreen(
                                 liveBadge = liveBadge,
                                 isDark = isDark,
                                 onClick = { onSelectCourse(item.course) },
+                                modifier = Modifier.staggeredEntrance(
+                                    index = index,
+                                    key = itemKey,
+                                    skip = alreadySeen,
+                                ),
                             )
                         }
                     }
@@ -532,7 +542,7 @@ private fun UpcomingExamBanner(
         modifier = modifier
             .fillMaxWidth()
             .bounceClickable(scaleDown = 0.97f, onClick = onClick),
-        shape = RoundedCornerShape(16.dp),
+        shape = SquircleShape(16.dp),
         color = bgColor,
         border = BorderStroke(0.8.dp, borderColor),
     ) {
@@ -545,7 +555,7 @@ private fun UpcomingExamBanner(
             Box(
                 modifier = Modifier
                     .size(38.dp)
-                    .clip(RoundedCornerShape(11.dp))
+                    .clip(SquircleShape(11.dp))
                     .background(accent.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center,
             ) {
@@ -622,11 +632,12 @@ private fun HomeCourseCard(
     liveBadge: LiveCourseBadge?,
     isDark: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val shadowColor = Color.Black.copy(alpha = if (isDark) 0.25f else 0.06f)
 
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .graphicsLayer { alpha = if (isFinished) 0.55f else 1f }
             .bounceClickable(scaleDown = 0.97f, onClick = onClick)
@@ -636,7 +647,7 @@ private fun HomeCourseCard(
                 ambientColor = shadowColor,
                 spotColor = shadowColor,
             ),
-        shape = RoundedCornerShape(16.dp),
+        shape = SquircleShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(
             width = 0.6.dp,
@@ -685,7 +696,7 @@ private fun HomeCourseCard(
                         )
                         if (item.course.source == CourseSource.LAB) {
                             Surface(
-                                shape = RoundedCornerShape(6.dp),
+                                shape = SquircleShape(6.dp),
                                 color = Color(0xFFAF52DE).copy(alpha = 0.14f),
                             ) {
                                 Text(
@@ -777,7 +788,7 @@ private fun EmptyDayCard(isToday: Boolean) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 12.dp),
-        shape = RoundedCornerShape(20.dp),
+        shape = SquircleShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(
             width = 0.6.dp,
@@ -826,7 +837,7 @@ private fun EmptyNoCoursesCard(onOpenSync: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 12.dp),
-        shape = RoundedCornerShape(20.dp),
+        shape = SquircleShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(
             width = 0.6.dp,

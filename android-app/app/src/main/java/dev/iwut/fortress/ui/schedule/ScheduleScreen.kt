@@ -2,6 +2,7 @@ package dev.iwut.fortress.ui.schedule
 
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -13,6 +14,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -37,7 +39,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.QrCodeScanner
@@ -72,12 +73,14 @@ import androidx.core.net.toUri
 import dev.iwut.fortress.data.CourseEntity
 import dev.iwut.fortress.notification.CampusTime
 import dev.iwut.fortress.ui.ScheduleGrid
+import dev.iwut.fortress.ui.components.AppleExpandableChevron
 import dev.iwut.fortress.ui.components.FLOATING_NAV_BAR_CLEARANCE
 import dev.iwut.fortress.ui.components.FloatingTopToast
 import dev.iwut.fortress.ui.components.FortressBottomSheet
 import dev.iwut.fortress.ui.components.MenuDivider
 import dev.iwut.fortress.ui.components.MenuGroup
 import dev.iwut.fortress.ui.components.MenuItem
+import dev.iwut.fortress.ui.components.SquircleShape
 import dev.iwut.fortress.ui.components.bounceClickable
 import dev.iwut.fortress.ui.components.decodeSampledBitmap
 import kotlinx.coroutines.Dispatchers
@@ -191,7 +194,7 @@ fun ScheduleScreen(
                     .background(headerBg)
                     .statusBarsPadding()
                     .height(52.dp)
-                    .padding(horizontal = 12.dp),
+                    .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // Left slot (min 56dp, grows on large font scales)
@@ -252,17 +255,32 @@ fun ScheduleScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Text(
-                            text = "第 ${uiState.selectedWeek} 周",
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                        AnimatedContent(
+                            targetState = uiState.selectedWeek,
+                            transitionSpec = {
+                                val up = targetState > initialState
+                                (slideInVertically(
+                                    animationSpec = spring(dampingRatio = 0.80f, stiffness = 460f),
+                                ) { if (up) it / 2 else -it / 2 } + fadeIn(tween(130)))
+                                    .togetherWith(
+                                        slideOutVertically(tween(110)) { if (up) -it / 2 else it / 2 } +
+                                            fadeOut(tween(100)),
+                                    )
+                            },
+                            label = "weekTitleRoll",
+                        ) { weekNum ->
+                            Text(
+                                text = "第 $weekNum 周",
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        AppleExpandableChevron(
+                            expanded = showWeekPicker,
                             contentDescription = "选择周次",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(17.dp),
@@ -614,9 +632,14 @@ private fun ExpandableScheduleFab(
                     modifier = Modifier.bounceClickable(scaleDown = 0.92f, onClick = action.onClick),
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = SquircleShape(12.dp),
                         color = if (isDark) Color(0xFF2C2C2E) else Color.White,
-                        shadowElevation = 6.dp,
+                        modifier = Modifier.shadow(
+                            elevation = 6.dp,
+                            shape = RoundedCornerShape(12.dp),
+                            ambientColor = Color.Black.copy(alpha = 0.16f),
+                            spotColor = Color.Black.copy(alpha = 0.16f),
+                        ),
                     ) {
                         Text(
                             text = action.label,

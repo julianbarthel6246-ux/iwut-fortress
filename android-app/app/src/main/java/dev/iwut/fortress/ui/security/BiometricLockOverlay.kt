@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import dev.iwut.fortress.ui.components.SquircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -134,7 +134,7 @@ fun BiometricLockOverlay(
         ) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
+                shape = SquircleShape(24.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(
                     width = 0.6.dp,
@@ -186,7 +186,7 @@ fun BiometricLockOverlay(
                         Spacer(modifier = Modifier.height(6.dp))
                         Button(
                             onClick = ::launchStrongBiometricPrompt,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = SquircleShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp),
@@ -231,7 +231,7 @@ fun BiometricLockOverlay(
                                     onTier2Reset()
                                 }
                             },
-                            shape = RoundedCornerShape(14.dp),
+                            shape = SquircleShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp),

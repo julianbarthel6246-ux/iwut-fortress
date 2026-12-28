@@ -24,7 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import dev.iwut.fortress.ui.components.SquircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -601,7 +601,7 @@ private fun ProfileHeroHeader(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(SquircleShape(18.dp))
                         .bounceClickable(scaleDown = 0.97f, onClick = onEditCas)
                         .padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -687,7 +687,7 @@ private fun CredentialBindingSheet(
             },
             label = { Text(target.accountLabel) },
             singleLine = true,
-            shape = RoundedCornerShape(14.dp),
+            shape = SquircleShape(14.dp),
             modifier = Modifier.fillMaxWidth(),
         )
         OutlinedTextField(
@@ -698,7 +698,7 @@ private fun CredentialBindingSheet(
             },
             label = { Text("密码") },
             singleLine = true,
-            shape = RoundedCornerShape(14.dp),
+            shape = SquircleShape(14.dp),
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(
                 keyboardType = KeyboardType.Password,
@@ -721,7 +721,7 @@ private fun CredentialBindingSheet(
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp),
-                shape = RoundedCornerShape(14.dp),
+                shape = SquircleShape(14.dp),
                 onClick = {
                     password = ""
                     onDismiss()
@@ -733,7 +733,7 @@ private fun CredentialBindingSheet(
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp),
-                shape = RoundedCornerShape(14.dp),
+                shape = SquircleShape(14.dp),
                 onClick = {
                     val trimmedUser = username.trim()
                     if (trimmedUser.isEmpty() || password.isEmpty()) {

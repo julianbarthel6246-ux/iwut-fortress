@@ -41,7 +41,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.EventNote
 import androidx.compose.material.icons.rounded.Add
@@ -110,6 +109,7 @@ import dev.iwut.fortress.ui.components.MenuDivider
 import dev.iwut.fortress.ui.components.MenuGroup
 import dev.iwut.fortress.ui.components.MenuItem
 import dev.iwut.fortress.ui.components.QrSharePreviewContent
+import dev.iwut.fortress.ui.components.SquircleShape
 import dev.iwut.fortress.ui.components.StatusBanner
 import dev.iwut.fortress.ui.components.bounceClickable
 import dev.iwut.fortress.ui.components.decodeSampledBitmap
@@ -129,10 +129,10 @@ import kotlin.math.roundToInt
 private val REMINDER_LEAD_OPTIONS = listOf(5, 10, 15, 20, 30)
 
 internal val CURATED_PALETTE_SWATCHES = listOf(
-    "#007AFF", "#34C759", "#FF9500", "#FF3B30", "#AF52DE", "#5856D6",
-    "#0EA5E9", "#14B8A6", "#F59E0B", "#EC4899", "#6366F1", "#84CC16",
-    "#60A5FA", "#4ADE80", "#FBBF24", "#F87171", "#C084FC", "#818CF8",
-    "#38BDF8", "#2DD4BF", "#FB923C", "#F472B6", "#94A3B8", "#64748B",
+    "#3474D4", "#1F8267", "#C24F36", "#6254C9", "#BC4372", "#207A9E",
+    "#AE6516", "#3E7E42", "#874CAC", "#405CBA", "#007AFF", "#34C759",
+    "#FF9500", "#FF3B30", "#AF52DE", "#5856D6", "#0EA5E9", "#14B8A6",
+    "#EC4899", "#F59E0B", "#60A5FA", "#4ADE80", "#F472B6", "#64748B",
 )
 
 // =====================================================================
@@ -825,7 +825,7 @@ fun CalendarAndWidgetScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = SquircleShape(14.dp),
                         enabled = !uiState.isBusy,
                         onClick = {
                             if (uiState.calendarPermissionGranted) {
@@ -853,7 +853,7 @@ fun CalendarAndWidgetScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(46.dp),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = SquircleShape(14.dp),
                         enabled = !uiState.isBusy,
                         onClick = viewModel::clearSyncedCalendars,
                     ) {
@@ -923,7 +923,7 @@ private fun StyleSliderRow(
             Box(
                 modifier = Modifier
                     .size(30.dp)
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(SquircleShape(8.dp))
                     .background(iconBg),
                 contentAlignment = Alignment.Center,
             ) {
@@ -984,7 +984,7 @@ private fun PaletteSwatchCard(
     Surface(
         modifier = Modifier
             .bounceClickable(scaleDown = 0.94f, onClick = onSelect),
-        shape = RoundedCornerShape(14.dp),
+        shape = SquircleShape(14.dp),
         color = if (selected) {
             MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
         } else {
@@ -1056,13 +1056,13 @@ private fun AppearanceMiniPreview(
                 )
             }
     }
-    val shape = RoundedCornerShape(cornerRadiusDp.coerceIn(0f, 20f).dp)
+    val shape = SquircleShape(cornerRadiusDp.coerceIn(0f, 20f).dp)
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .height(104.dp),
-        shape = RoundedCornerShape(18.dp),
+        shape = SquircleShape(18.dp),
         color = backdrop,
         border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
     ) {
@@ -1172,7 +1172,7 @@ private fun VisualCreatePaletteSheet(
 ) {
     var name by remember { mutableStateOf("") }
     val selectedColors = remember {
-        mutableStateListOf("#007AFF", "#34C759", "#FF9500", "#AF52DE")
+        mutableStateListOf("#3474D4", "#1F8267", "#C24F36", "#6254C9")
     }
     var localError by remember { mutableStateOf<String?>(null) }
 
@@ -1190,7 +1190,7 @@ private fun VisualCreatePaletteSheet(
             label = { Text("配色名称") },
             placeholder = { Text("例如：春日清新") },
             singleLine = true,
-            shape = RoundedCornerShape(14.dp),
+            shape = SquircleShape(14.dp),
             modifier = Modifier.fillMaxWidth(),
         )
 
@@ -1292,7 +1292,7 @@ private fun VisualCreatePaletteSheet(
         ) {
             OutlinedButton(
                 onClick = onDismiss,
-                shape = RoundedCornerShape(14.dp),
+                shape = SquircleShape(14.dp),
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp),
@@ -1300,7 +1300,7 @@ private fun VisualCreatePaletteSheet(
                 Text("取消", maxLines = 1, softWrap = false)
             }
             Button(
-                shape = RoundedCornerShape(14.dp),
+                shape = SquircleShape(14.dp),
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp),

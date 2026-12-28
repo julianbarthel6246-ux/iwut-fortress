@@ -110,6 +110,9 @@ interface CampusDao {
     suspend fun clearNotifications()
 
     // --- Palettes ---
+    @Query("SELECT * FROM palettes WHERE name = :name LIMIT 1")
+    suspend fun getPalette(name: String): PaletteEntity?
+
     @Query("SELECT * FROM palettes ORDER BY isBuiltin DESC, name")
     suspend fun getAllPalettes(): List<PaletteEntity>
 

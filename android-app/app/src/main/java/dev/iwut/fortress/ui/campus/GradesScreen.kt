@@ -1,5 +1,13 @@
 package dev.iwut.fortress.ui.campus
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,16 +28,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -52,10 +57,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.iwut.fortress.data.GradeEntity
+import dev.iwut.fortress.ui.components.AnimatedSyncIcon
 import dev.iwut.fortress.ui.components.AppleSubScreenScaffold
 import dev.iwut.fortress.ui.components.FortressBottomSheet
+import dev.iwut.fortress.ui.components.SquircleShape
 import dev.iwut.fortress.ui.components.StatusBanner
 import dev.iwut.fortress.ui.components.bounceClickable
+import dev.iwut.fortress.ui.components.staggeredEntrance
 import uniffi.iwut_core.GradeSummary
 import java.util.Locale
 
@@ -105,21 +113,22 @@ fun GradesScreen(
             Surface(
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    0.5.dp,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                ),
                 modifier = Modifier
                     .size(36.dp)
                     .clip(CircleShape)
                     .bounceClickable(enabled = !isSyncing, scaleDown = 0.88f, onClick = onSyncGrades),
             ) {
                 androidx.compose.foundation.layout.Box(contentAlignment = Alignment.Center) {
-                    if (isSyncing) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.Sync,
-                            contentDescription = "同步成绩",
-                            modifier = Modifier.size(19.dp),
-                        )
-                    }
+                    AnimatedSyncIcon(
+                        isSyncing = isSyncing,
+                        contentDescription = "同步成绩",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(19.dp),
+                    )
                 }
             }
         },
@@ -142,12 +151,13 @@ fun GradesScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            item {
+            item(key = "grades-summary") {
                 GradeSummaryCard(
                     summary = uiState.gradeSummary,
                     hasProfile = uiState.profile != null,
                     isSyncing = isSyncing,
                     onSync = onSyncGrades,
+                    modifier = Modifier.staggeredEntrance(0, key = "grades-summary"),
                 )
             }
 
@@ -166,7 +176,7 @@ fun GradesScreen(
                             }
                         },
                         singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = SquircleShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -200,7 +210,7 @@ fun GradesScreen(
                 item {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
+                        shape = SquircleShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     ) {
                         Column(
@@ -285,10 +295,15 @@ private fun GradeSummaryCard(
     hasProfile: Boolean,
     isSyncing: Boolean,
     onSync: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        modifier = modifier.fillMaxWidth(),
+        shape = SquircleShape(18.dp),
+        border = BorderStroke(
+            0.5.dp,
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+        ),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
     ) {
         Column(
@@ -326,7 +341,7 @@ private fun GradeSummaryCard(
                 Button(
                     onClick = onSync,
                     enabled = !isSyncing && hasProfile,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = SquircleShape(12.dp),
                 ) {
                     Text(
                         text = if (isSyncing) "同步中…" else "同步成绩",
@@ -383,7 +398,11 @@ private fun SummaryMetric(label: String, value: String) {
 private fun GradeCourseCard(grade: GradeEntity) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = SquircleShape(16.dp),
+        border = BorderStroke(
+            0.5.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f),
+        ),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
         Row(
@@ -413,7 +432,7 @@ private fun GradeCourseCard(grade: GradeEntity) {
                     if (grade.courseNature.isNotBlank()) {
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(6.dp),
+                            shape = SquircleShape(6.dp),
                         ) {
                             Text(
                                 text = grade.courseNature,
@@ -428,7 +447,7 @@ private fun GradeCourseCard(grade: GradeEntity) {
                     if (grade.retakeLabel.isNotBlank()) {
                         Surface(
                             color = MaterialTheme.colorScheme.errorContainer,
-                            shape = RoundedCornerShape(6.dp),
+                            shape = SquircleShape(6.dp),
                         ) {
                             Text(
                                 text = grade.retakeLabel,
@@ -480,20 +499,25 @@ internal fun CampusSyncBanner(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    when (syncState) {
-        is CampusSyncState.Success -> StatusBanner(
-            message = syncState.message,
-            isError = false,
+    val visible = syncState is CampusSyncState.Success || syncState is CampusSyncState.Error
+    val message = when (syncState) {
+        is CampusSyncState.Success -> syncState.message
+        is CampusSyncState.Error -> syncState.message
+        else -> ""
+    }
+    val isError = syncState is CampusSyncState.Error
+    AnimatedVisibility(
+        visible = visible,
+        enter = expandVertically(spring(dampingRatio = 0.82f, stiffness = 420f)) + fadeIn(tween(150)),
+        exit = shrinkVertically(spring(stiffness = 460f)) + fadeOut(tween(120)),
+        modifier = modifier,
+    ) {
+        StatusBanner(
+            message = message,
+            isError = isError,
             onDismiss = onDismiss,
-            modifier = modifier.padding(bottom = 4.dp),
+            modifier = Modifier.padding(bottom = 4.dp),
         )
-        is CampusSyncState.Error -> StatusBanner(
-            message = syncState.message,
-            isError = true,
-            onDismiss = onDismiss,
-            modifier = modifier.padding(bottom = 4.dp),
-        )
-        else -> Unit
     }
 }
 
@@ -526,7 +550,7 @@ internal fun CampusSmsChallengeDialog(
             onValueChange = { code = it },
             label = { Text("短信验证码") },
             singleLine = true,
-            shape = RoundedCornerShape(14.dp),
+            shape = SquircleShape(14.dp),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.fillMaxWidth(),
         )
@@ -538,7 +562,7 @@ internal fun CampusSmsChallengeDialog(
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp),
-                shape = RoundedCornerShape(14.dp),
+                shape = SquircleShape(14.dp),
                 onClick = onDismiss,
             ) {
                 Text("取消", maxLines = 1, softWrap = false)
@@ -547,7 +571,7 @@ internal fun CampusSmsChallengeDialog(
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp),
-                shape = RoundedCornerShape(14.dp),
+                shape = SquircleShape(14.dp),
                 onClick = { onSubmit(code) },
             ) {
                 Text("提交验证", maxLines = 1, softWrap = false)

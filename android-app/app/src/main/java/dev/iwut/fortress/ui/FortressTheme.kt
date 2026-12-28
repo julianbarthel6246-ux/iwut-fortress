@@ -2,7 +2,6 @@ package dev.iwut.fortress.ui
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
@@ -15,6 +14,7 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import dev.iwut.fortress.ui.components.SquircleShape
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -69,9 +69,11 @@ private val FortressDarkColors = darkColorScheme(
 )
 
 private val FortressShapes = Shapes(
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
+    extraSmall = SquircleShape(8.dp),
+    small = SquircleShape(10.dp),
+    medium = SquircleShape(16.dp),
+    large = SquircleShape(22.dp),
+    extraLarge = SquircleShape(28.dp),
 )
 
 @Composable

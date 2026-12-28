@@ -31,7 +31,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import dev.iwut.fortress.ui.components.SquircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Button
@@ -226,7 +226,7 @@ fun QrScannerScreen(
                     color = Color.White.copy(alpha = 0.72f),
                 )
                 Button(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = SquircleShape(14.dp),
                     onClick = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
                 ) {
                     Text("授予相机权限", maxLines = 1, softWrap = false)
@@ -273,7 +273,7 @@ fun QrScannerScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth(),
-            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            shape = SquircleShape(topStart = 24.dp, topEnd = 24.dp),
             color = Color(0xE61C1E21),
         ) {
             Column(
@@ -293,7 +293,7 @@ fun QrScannerScreen(
                         modifier = Modifier
                             .weight(1f)
                             .height(46.dp),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = SquircleShape(14.dp),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
                         onClick = {
@@ -308,7 +308,7 @@ fun QrScannerScreen(
                         modifier = Modifier
                             .weight(1f)
                             .height(46.dp),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = SquircleShape(14.dp),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
                         onClick = {
@@ -326,7 +326,7 @@ fun QrScannerScreen(
                         modifier = Modifier
                             .weight(1f)
                             .height(46.dp),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = SquircleShape(14.dp),
                         onClick = onClose,
                     ) {
                         Text("关闭", maxLines = 1, softWrap = false)

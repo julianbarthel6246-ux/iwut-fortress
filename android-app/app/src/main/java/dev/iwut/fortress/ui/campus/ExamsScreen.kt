@@ -1,6 +1,13 @@
 package dev.iwut.fortress.ui.campus
 
-import androidx.compose.foundation.clickable
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,16 +21,11 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -43,8 +45,12 @@ import androidx.compose.ui.unit.dp
 import dev.iwut.fortress.data.ExamEntity
 import dev.iwut.fortress.notification.CampusTime
 import dev.iwut.fortress.notification.ExamStatus
+import dev.iwut.fortress.ui.components.AnimatedSyncIcon
+import dev.iwut.fortress.ui.components.AppleExpandableChevron
 import dev.iwut.fortress.ui.components.AppleSubScreenScaffold
+import dev.iwut.fortress.ui.components.SquircleShape
 import dev.iwut.fortress.ui.components.bounceClickable
+import dev.iwut.fortress.ui.components.staggeredEntrance
 import kotlinx.coroutines.delay
 
 @Composable
@@ -90,6 +96,7 @@ fun ExamsScreen(
     val unarrangedExams = remember(uiState.exams) {
         uiState.exams.filter { !it.arranged }
     }
+    val seenExamIds = remember { mutableSetOf<String>() }
     val isSyncing = uiState.syncState is CampusSyncState.Loading
 
     AppleSubScreenScaffold(
@@ -100,21 +107,22 @@ fun ExamsScreen(
             Surface(
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    0.5.dp,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                ),
                 modifier = Modifier
                     .size(36.dp)
                     .clip(CircleShape)
                     .bounceClickable(enabled = !isSyncing, scaleDown = 0.88f, onClick = onSyncExams),
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    if (isSyncing) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.Sync,
-                            contentDescription = "同步考试",
-                            modifier = Modifier.size(19.dp),
-                        )
-                    }
+                    AnimatedSyncIcon(
+                        isSyncing = isSyncing,
+                        contentDescription = "同步考试",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(19.dp),
+                    )
                 }
             }
         },
@@ -136,9 +144,16 @@ fun ExamsScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (arrangedExams.isEmpty() && unarrangedExams.isEmpty()) {
-                item {
+                item(key = "exams-empty") {
                     Card(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .staggeredEntrance(0, key = "exams-empty"),
+                        shape = SquircleShape(18.dp),
+                        border = BorderStroke(
+                            0.5.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                        ),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     ) {
                         Column(
@@ -162,24 +177,30 @@ fun ExamsScreen(
                     }
                 }
             } else {
-                items(arrangedExams, key = { it.id }) { exam ->
-                    ExamCard(exam = exam, nowMs = nowMs)
+                itemsIndexed(arrangedExams, key = { _, exam -> exam.id }) { idx, exam ->
+                    val alreadySeen = !seenExamIds.add(exam.id)
+                    ExamCard(
+                        exam = exam,
+                        nowMs = nowMs,
+                        modifier = Modifier
+                            .animateItem()
+                            .staggeredEntrance(idx, key = exam.id, skip = alreadySeen),
+                    )
                 }
 
                 if (unarrangedExams.isNotEmpty()) {
                     item(key = "unarranged-header") {
-                        Card(
+                        Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { showUnarranged = !showUnarranged },
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            ),
+                                .bounceClickable(scaleDown = 0.98f) { showUnarranged = !showUnarranged },
+                            shape = SquircleShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    .padding(horizontal = 16.dp, vertical = 13.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
@@ -188,20 +209,28 @@ fun ExamsScreen(
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Medium,
                                 )
-                                Icon(
-                                    imageVector = if (showUnarranged) {
-                                        Icons.Rounded.ExpandLess
-                                    } else {
-                                        Icons.Rounded.ExpandMore
-                                    },
+                                AppleExpandableChevron(
+                                    expanded = showUnarranged,
                                     contentDescription = if (showUnarranged) "收起" else "展开",
                                 )
                             }
                         }
                     }
-                    if (showUnarranged) {
-                        items(unarrangedExams, key = { "u-${it.id}" }) { exam ->
-                            UnarrangedExamCard(exam = exam)
+                    item(key = "unarranged-list") {
+                        AnimatedVisibility(
+                            visible = showUnarranged,
+                            enter = expandVertically(
+                                animationSpec = spring(dampingRatio = 0.85f, stiffness = 400f),
+                            ) + fadeIn(tween(160)),
+                            exit = shrinkVertically(
+                                animationSpec = spring(stiffness = 460f),
+                            ) + fadeOut(tween(120)),
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                unarrangedExams.forEach { exam ->
+                                    UnarrangedExamCard(exam = exam)
+                                }
+                            }
                         }
                     }
                 }
@@ -220,7 +249,11 @@ fun ExamsScreen(
 }
 
 @Composable
-private fun ExamCard(exam: ExamEntity, nowMs: Long) {
+private fun ExamCard(
+    exam: ExamEntity,
+    nowMs: Long,
+    modifier: Modifier = Modifier,
+) {
     val status = CampusTime.examStatus(exam.rawStatus, exam.startAt, exam.endAt, nowMs)
     val (statusLabel, badgeBg, badgeFg) = when (status) {
         ExamStatus.UPCOMING -> Triple(
@@ -247,7 +280,12 @@ private fun ExamCard(exam: ExamEntity, nowMs: Long) {
     val countdownText = formatExamCountdown(exam, status, nowMs)
 
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
+        shape = SquircleShape(18.dp),
+        border = BorderStroke(
+            0.5.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+        ),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
         Column(
@@ -271,13 +309,15 @@ private fun ExamCard(exam: ExamEntity, nowMs: Long) {
                 )
                 Surface(
                     color = badgeBg,
-                    shape = RoundedCornerShape(8.dp),
+                    shape = SquircleShape(8.dp),
                 ) {
                     Text(
                         text = statusLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = badgeFg,
                         fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                     )
                 }
@@ -346,6 +386,11 @@ private fun ExamCard(exam: ExamEntity, nowMs: Long) {
 private fun UnarrangedExamCard(exam: ExamEntity) {
     Card(
         modifier = Modifier.fillMaxWidth(),
+        shape = SquircleShape(16.dp),
+        border = BorderStroke(
+            0.5.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f),
+        ),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
         Column(

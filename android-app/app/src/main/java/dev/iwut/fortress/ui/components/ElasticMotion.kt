@@ -2,9 +2,15 @@ package dev.iwut.fortress.ui.components
 
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -30,7 +36,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.GridView
@@ -40,13 +45,17 @@ import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -59,12 +68,14 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 
 val FLOATING_NAV_BAR_CLEARANCE = 96.dp
 
@@ -103,6 +114,7 @@ enum class FortressTab(
 fun Modifier.bounceClickable(
     enabled: Boolean = true,
     scaleDown: Float = 0.95f,
+    pressAlpha: Float = 0.90f,
     haptic: Boolean = true,
     onClick: () -> Unit,
 ): Modifier = composed {
@@ -116,12 +128,18 @@ fun Modifier.bounceClickable(
         ),
         label = "bounceScale",
     )
+    val alpha by animateFloatAsState(
+        targetValue = if (isPressed && enabled) pressAlpha else 1f,
+        animationSpec = tween(durationMillis = 100),
+        label = "bounceAlpha",
+    )
     val hapticFeedback = LocalHapticFeedback.current
 
     this
         .graphicsLayer {
             scaleX = scale
             scaleY = scale
+            this.alpha = alpha
         }
         .clickable(
             interactionSource = interactionSource,
@@ -134,6 +152,89 @@ fun Modifier.bounceClickable(
                 onClick()
             },
         )
+}
+
+/**
+ * GPU-only one-shot staggered entrance reveal (zero per-frame relayout, 120Hz safe).
+ * Pass [skip] = true for recycled list items that were already revealed.
+ */
+fun Modifier.staggeredEntrance(
+    index: Int,
+    key: Any = Unit,
+    skip: Boolean = false,
+): Modifier = composed {
+    if (skip) return@composed this
+    val progress = remember(key) { Animatable(0f) }
+    val density = LocalDensity.current
+    val offsetPx = with(density) { 12.dp.toPx() }
+    LaunchedEffect(key) {
+        val delayMs = (index.coerceIn(0, 6) * 28).toLong()
+        if (delayMs > 0L) delay(delayMs)
+        progress.animateTo(
+            targetValue = 1f,
+            animationSpec = spring(
+                dampingRatio = 0.84f,
+                stiffness = 420f,
+            ),
+        )
+    }
+    this.graphicsLayer {
+        alpha = progress.value.coerceIn(0f, 1f)
+        translationY = (1f - progress.value) * offsetPx
+    }
+}
+
+@Composable
+fun AnimatedSyncIcon(
+    isSyncing: Boolean,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    tint: Color = LocalContentColor.current,
+) {
+    val rotation = if (isSyncing) {
+        val infinite = rememberInfiniteTransition(label = "syncSpin")
+        val angle by infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 850, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "syncSpinAngle",
+        )
+        angle
+    } else {
+        0f
+    }
+    Icon(
+        imageVector = Icons.Rounded.Sync,
+        contentDescription = contentDescription,
+        tint = tint,
+        modifier = modifier.graphicsLayer { rotationZ = rotation },
+    )
+}
+
+@Composable
+fun AppleExpandableChevron(
+    expanded: Boolean,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    tint: Color = LocalContentColor.current,
+) {
+    val rotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = spring(
+            dampingRatio = 0.72f,
+            stiffness = 420f,
+        ),
+        label = "chevronRotation",
+    )
+    Icon(
+        imageVector = Icons.Rounded.KeyboardArrowDown,
+        contentDescription = contentDescription,
+        tint = tint,
+        modifier = modifier.graphicsLayer { rotationZ = rotation },
+    )
 }
 
 @Composable
@@ -242,6 +343,14 @@ private fun FloatingNavTabItem(
         ),
         label = "tabIconScale",
     )
+    val iconLiftDp by animateDpAsState(
+        targetValue = if (selected) (-1.5).dp else 0.dp,
+        animationSpec = spring(
+            dampingRatio = 0.62f,
+            stiffness = 420f,
+        ),
+        label = "tabIconLift",
+    )
     val contentColor by animateColorAsState(
         targetValue = if (selected) tab.accent else MaterialTheme.colorScheme.onSurfaceVariant,
         animationSpec = tween(durationMillis = 180),
@@ -280,6 +389,7 @@ private fun FloatingNavTabItem(
                     .graphicsLayer {
                         scaleX = iconScale
                         scaleY = iconScale
+                        translationY = iconLiftDp.toPx()
                     },
             )
         }
@@ -317,7 +427,7 @@ fun MenuGroup(
         }
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
+            shape = SquircleShape(18.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(
                 width = 0.5.dp,
@@ -383,7 +493,7 @@ fun MenuItem(
         Box(
             modifier = Modifier
                 .size(30.dp)
-                .clip(RoundedCornerShape(8.dp))
+                .clip(SquircleShape(8.dp))
                 .background(iconBg),
             contentAlignment = Alignment.Center,
         ) {

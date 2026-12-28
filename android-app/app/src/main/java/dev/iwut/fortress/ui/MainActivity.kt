@@ -1,6 +1,7 @@
 package dev.iwut.fortress.ui
 
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
@@ -8,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -32,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -40,7 +43,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
@@ -107,6 +113,7 @@ class MainActivity : FragmentActivity() {
             WindowManager.LayoutParams.FLAG_SECURE,
         )
         enableEdgeToEdge()
+        requestMaxRefreshRate()
 
         if (savedInstanceState == null) {
             captureShareDeepLink(intent)
@@ -133,6 +140,31 @@ class MainActivity : FragmentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         captureShareDeepLink(intent)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        requestMaxRefreshRate()
+    }
+
+    private fun requestMaxRefreshRate() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        runCatching {
+            val activeDisplay = display ?: return
+            val current = activeDisplay.mode
+            val bestMode = activeDisplay.supportedModes
+                .filter {
+                    it.physicalWidth == current.physicalWidth &&
+                        it.physicalHeight == current.physicalHeight
+                }
+                .maxByOrNull { it.refreshRate }
+                ?: return
+            if (bestMode.modeId != current.modeId) {
+                window.attributes = window.attributes.apply {
+                    preferredDisplayModeId = bestMode.modeId
+                }
+            }
+        }
     }
 
     private fun applyFlagSecure(enabled: Boolean) {
@@ -389,8 +421,19 @@ private fun FortressRoot(
                     subRoute = SubRoute.NONE
                 }
 
+                val subRouteProgress by animateFloatAsState(
+                    targetValue = if (subRoute != SubRoute.NONE) 1f else 0f,
+                    animationSpec = spring(dampingRatio = 0.88f, stiffness = 400f),
+                    label = "subRouteParallax",
+                )
+                val showSubRouteScrim by remember {
+                    derivedStateOf { subRouteProgress > 0.001f }
+                }
+                val density = LocalDensity.current
+                val parallaxShiftPx = with(density) { 24.dp.toPx() }
+
                 Box(modifier = Modifier.fillMaxSize()) {
-                    // Main 4-tab content area with smooth directional spring slide + fade
+                    // Main 4-tab content area with smooth directional spring slide + fade & GPU parallax under pushed SubRoute
                     AnimatedContent(
                         targetState = selectedTab,
                         transitionSpec = {
@@ -405,7 +448,15 @@ private fun FortressRoot(
                             )
                         },
                         label = "mainTabTransition",
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val p = subRouteProgress
+                                val s = 1f - 0.035f * p
+                                scaleX = s
+                                scaleY = s
+                                translationX = -parallaxShiftPx * p
+                            },
                     ) { tab ->
                         when (tab) {
                             FortressTab.HOME -> HomeScreen(
@@ -480,20 +531,34 @@ private fun FortressRoot(
                         }
                     }
 
-                    // Sub-screen overlay (Grades, Exams, Notifications, Tools)
+                    // Soft depth scrim while a sub-route is pushed over main tabs
+                    if (showSubRouteScrim) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer { alpha = subRouteProgress }
+                                .background(Color.Black.copy(alpha = 0.14f)),
+                        )
+                    }
+
+                    // Sub-screen overlay (Grades, Exams, Notifications, Tools) with full-width iOS push/pop spring
                     AnimatedContent(
                         targetState = subRoute,
                         transitionSpec = {
                             if (targetState != SubRoute.NONE) {
                                 (slideInHorizontally(
                                     animationSpec = spring(dampingRatio = 0.88f, stiffness = 400f),
-                                ) { it / 5 } + fadeIn(tween(180)))
-                                    .togetherWith(fadeOut(tween(120)))
+                                ) { it } + fadeIn(tween(180)))
+                                    .togetherWith(
+                                        slideOutHorizontally(
+                                            animationSpec = spring(dampingRatio = 0.90f, stiffness = 440f),
+                                        ) { -it / 4 } + fadeOut(tween(120)),
+                                    )
                             } else {
                                 fadeIn(tween(120)).togetherWith(
                                     slideOutHorizontally(
-                                        animationSpec = spring(stiffness = 460f),
-                                    ) { it / 5 } + fadeOut(tween(150)),
+                                        animationSpec = spring(dampingRatio = 0.90f, stiffness = 440f),
+                                    ) { it } + fadeOut(tween(150)),
                                 )
                             }
                         },
@@ -562,8 +627,18 @@ private fun FortressRoot(
                         )
                     }
 
-                    // Full-screen offline QR scanner overlay
-                    if (showQrScanner) {
+                    // Full-screen offline QR scanner overlay with smooth vertical spring reveal
+                    AnimatedVisibility(
+                        visible = showQrScanner,
+                        enter = slideInVertically(
+                            initialOffsetY = { it / 6 },
+                            animationSpec = spring(dampingRatio = 0.84f, stiffness = 400f),
+                        ) + fadeIn(tween(200)),
+                        exit = slideOutVertically(
+                            targetOffsetY = { it / 6 },
+                            animationSpec = spring(stiffness = 460f),
+                        ) + fadeOut(tween(160)),
+                    ) {
                         QrScannerScreen(
                             onQrScanned = { rawText ->
                                 showQrScanner = false

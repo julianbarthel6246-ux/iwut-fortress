@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.EventNote
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -67,6 +66,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.iwut.fortress.ui.components.FLOATING_NAV_BAR_CLEARANCE
+import dev.iwut.fortress.ui.components.SquircleShape
 import dev.iwut.fortress.ui.components.bounceClickable
 import dev.iwut.fortress.wlan.WlanRunState
 
@@ -286,7 +286,7 @@ fun CampusScreen(
                     val message = portalNotice ?: "校园网：${uiState.wlanState.subtitle}"
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = SquircleShape(14.dp),
                         color = if (isError) {
                             MaterialTheme.colorScheme.errorContainer
                         } else {
@@ -361,7 +361,7 @@ private fun UnboundPromptCard(
         modifier = Modifier
             .fillMaxWidth()
             .bounceClickable(scaleDown = 0.97f, onClick = onClick),
-        shape = RoundedCornerShape(18.dp),
+        shape = SquircleShape(18.dp),
         color = if (isDark) Color(0xFF1A273A) else Color(0xFFEFF6FF),
         border = BorderStroke(
             width = 0.8.dp,
@@ -377,7 +377,7 @@ private fun UnboundPromptCard(
             Box(
                 modifier = Modifier
                     .size(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(SquircleShape(12.dp))
                     .background(accent.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center,
             ) {
@@ -447,7 +447,7 @@ private fun FunctionSectionCard(
         )
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
+            shape = SquircleShape(18.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(
                 width = 0.6.dp,
@@ -500,7 +500,7 @@ private fun FunctionGridTile(
             Box(
                 modifier = Modifier
                     .size(48.dp)
-                    .clip(RoundedCornerShape(15.dp))
+                    .clip(SquircleShape(15.dp))
                     .background(item.color.copy(alpha = tileTintAlpha)),
                 contentAlignment = Alignment.Center,
             ) {

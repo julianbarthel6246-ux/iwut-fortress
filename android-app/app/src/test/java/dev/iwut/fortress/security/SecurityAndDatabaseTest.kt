@@ -14,6 +14,7 @@ import dev.iwut.fortress.data.CourseSource
 import dev.iwut.fortress.data.EncryptedDatabase
 import dev.iwut.fortress.data.ExamEntity
 import dev.iwut.fortress.data.GradeEntity
+import dev.iwut.fortress.data.PaletteEntity
 import dev.iwut.fortress.data.UserProfileEntity
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -880,6 +881,41 @@ class SecurityAndDatabaseTest {
         val coursesAfter = dao.getAllCourses()
         assertEquals(1, coursesAfter.size)
         assertEquals("已有实验课", coursesAfter.first().name)
+    }
+
+    @Test
+    fun test_ensure_defaults_upgrades_legacy_default_palette_preserving_overrides_and_selection() = runTest {
+        val db = Room.inMemoryDatabaseBuilder(context, EncryptedDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        inMemoryDb = db
+        val dao = db.campusDao()
+        val lockManager = SessionLockManager(vault = vault, scope = this)
+        val repo = CampusRepository(
+            db = db,
+            vault = vault,
+            sessionLock = lockManager,
+            bridge = FakeCampusBridge(),
+        )
+        val overrides = """{"高等数学":"#123456"}"""
+        dao.upsertPalette(
+            PaletteEntity(
+                name = BuiltinPalettes.DEFAULT_NAME,
+                colorsJson = BuiltinPalettes.LEGACY_DEFAULT_COLORS_JSON,
+                overridesJson = overrides,
+                isBuiltin = true,
+                isSelected = false,
+            ),
+        )
+
+        repo.ensureDefaults()
+
+        val upgraded = dao.getPalette(BuiltinPalettes.DEFAULT_NAME)
+        assertNotNull(upgraded)
+        assertEquals(BuiltinPalettes.DEFAULT_COLORS_JSON, upgraded!!.colorsJson)
+        assertEquals(overrides, upgraded.overridesJson)
+        assertFalse(upgraded.isSelected)
+        assertTrue(upgraded.isBuiltin)
     }
 
     @Test

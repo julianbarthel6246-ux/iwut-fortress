@@ -15,7 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
+import dev.iwut.fortress.ui.components.SquircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -168,7 +168,7 @@ fun SyncBottomSheet(
                         },
                         label = { Text("学号 / 统一认证账号") },
                         singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = SquircleShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
@@ -179,7 +179,7 @@ fun SyncBottomSheet(
                         },
                         label = { Text("密码") },
                         singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = SquircleShape(14.dp),
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Password,
@@ -200,7 +200,7 @@ fun SyncBottomSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = SquircleShape(14.dp),
                     onClick = {
                         if (showCasInputs) {
                             val trimmedUser = casUser.trim()
@@ -243,7 +243,7 @@ fun SyncBottomSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(46.dp),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = SquircleShape(14.dp),
                     onClick = onStartMobileAuth,
                 ) {
                     Text(text = "短信验证码登录", maxLines = 1, softWrap = false)
@@ -278,7 +278,7 @@ fun SyncBottomSheet(
 private fun InlineNoticeBanner(message: String, isError: Boolean) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        shape = SquircleShape(12.dp),
         color = if (isError) {
             MaterialTheme.colorScheme.errorContainer
         } else {
@@ -319,7 +319,7 @@ private fun SmsChallengeSection(
             onValueChange = { smsCode = it },
             label = { Text("短信验证码") },
             singleLine = true,
-            shape = RoundedCornerShape(14.dp),
+            shape = SquircleShape(14.dp),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.fillMaxWidth(),
         )
@@ -331,7 +331,7 @@ private fun SmsChallengeSection(
                 modifier = Modifier
                     .weight(1f)
                     .height(46.dp),
-                shape = RoundedCornerShape(14.dp),
+                shape = SquircleShape(14.dp),
                 onClick = onCancel,
             ) {
                 Text("取消", maxLines = 1, softWrap = false)
@@ -340,7 +340,7 @@ private fun SmsChallengeSection(
                 modifier = Modifier
                     .weight(1f)
                     .height(46.dp),
-                shape = RoundedCornerShape(14.dp),
+                shape = SquircleShape(14.dp),
                 onClick = { onSubmit(smsCode) },
             ) {
                 Text("提交验证", maxLines = 1, softWrap = false)
@@ -386,7 +386,7 @@ private fun MobileAuthSection(
             onValueChange = { mobile = it },
             label = { Text("绑定手机号") },
             singleLine = true,
-            shape = RoundedCornerShape(14.dp),
+            shape = SquircleShape(14.dp),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
             modifier = Modifier.fillMaxWidth(),
         )
@@ -401,7 +401,7 @@ private fun MobileAuthSection(
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(SquircleShape(10.dp))
                     .background(Color.White)
                     .clickable(onClick = onRefreshCaptcha),
                 contentAlignment = Alignment.Center,
@@ -428,7 +428,7 @@ private fun MobileAuthSection(
             onValueChange = { captcha = it },
             label = { Text("图形验证码") },
             singleLine = true,
-            shape = RoundedCornerShape(14.dp),
+            shape = SquircleShape(14.dp),
             modifier = Modifier.fillMaxWidth(),
         )
 
@@ -436,7 +436,7 @@ private fun MobileAuthSection(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(46.dp),
-            shape = RoundedCornerShape(14.dp),
+            shape = SquircleShape(14.dp),
             onClick = { onSendSms(mobile, captcha) },
             enabled = !state.loading,
         ) {
@@ -452,7 +452,7 @@ private fun MobileAuthSection(
             onValueChange = { smsCode = it },
             label = { Text("短信验证码") },
             singleLine = true,
-            shape = RoundedCornerShape(14.dp),
+            shape = SquircleShape(14.dp),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.fillMaxWidth(),
         )
@@ -493,7 +493,7 @@ private fun MobileAuthSection(
                 modifier = Modifier
                     .weight(1f)
                     .height(46.dp),
-                shape = RoundedCornerShape(14.dp),
+                shape = SquircleShape(14.dp),
                 onClick = onBack,
             ) {
                 Text("返回", maxLines = 1, softWrap = false)
@@ -502,7 +502,7 @@ private fun MobileAuthSection(
                 modifier = Modifier
                     .weight(1f)
                     .height(46.dp),
-                shape = RoundedCornerShape(14.dp),
+                shape = SquircleShape(14.dp),
                 enabled = !state.loading,
                 onClick = { onSubmitLogin(mobile, smsCode, selectedAccount) },
             ) {
@@ -552,7 +552,7 @@ private fun LabCaptchaSection(
                 },
                 label = { Text("实验系统账号") },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                shape = SquircleShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
@@ -563,7 +563,7 @@ private fun LabCaptchaSection(
                 },
                 label = { Text("实验系统密码") },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                shape = SquircleShape(14.dp),
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Password,
@@ -589,7 +589,7 @@ private fun LabCaptchaSection(
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(SquircleShape(10.dp))
                     .background(Color.White)
                     .clickable(onClick = onRefresh),
                 contentAlignment = Alignment.Center,
@@ -619,7 +619,7 @@ private fun LabCaptchaSection(
             },
             label = { Text("图形验证码") },
             singleLine = true,
-            shape = RoundedCornerShape(14.dp),
+            shape = SquircleShape(14.dp),
             modifier = Modifier.fillMaxWidth(),
         )
 
@@ -631,7 +631,7 @@ private fun LabCaptchaSection(
                 modifier = Modifier
                     .weight(1f)
                     .height(46.dp),
-                shape = RoundedCornerShape(14.dp),
+                shape = SquircleShape(14.dp),
                 onClick = {
                     labPass = ""
                     onCancel()
@@ -643,7 +643,7 @@ private fun LabCaptchaSection(
                 modifier = Modifier
                     .weight(1f)
                     .height(46.dp),
-                shape = RoundedCornerShape(14.dp),
+                shape = SquircleShape(14.dp),
                 onClick = {
                     if (captchaCode.isBlank()) {
                         labInputError = "请输入图形验证码"

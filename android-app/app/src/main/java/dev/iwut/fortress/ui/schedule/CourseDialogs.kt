@@ -22,7 +22,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import dev.iwut.fortress.ui.components.SquircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -214,7 +214,7 @@ fun CourseDetailBottomSheet(
 
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
+            shape = SquircleShape(14.dp),
             color = MaterialTheme.colorScheme.background.copy(alpha = 0.7f),
         ) {
             Column(
@@ -300,7 +300,7 @@ fun CourseDetailBottomSheet(
                     modifier = Modifier
                         .weight(1f)
                         .height(46.dp),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = SquircleShape(14.dp),
                     onClick = {
                         onDismiss()
                         onEditCourse(activeCourse.name, matchingSlots)
@@ -315,7 +315,7 @@ fun CourseDetailBottomSheet(
                 modifier = Modifier
                     .weight(1f)
                     .height(46.dp),
-                shape = RoundedCornerShape(14.dp),
+                shape = SquircleShape(14.dp),
                 colors = ButtonDefaults.outlinedButtonColors(
                     contentColor = MaterialTheme.colorScheme.error,
                 ),
@@ -394,7 +394,7 @@ fun CourseQrShareSheet(
             extraAction = { shareUrl, bitmap ->
                 Button(
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = SquircleShape(12.dp),
                     onClick = {
                         scope.launch {
                             shareQrBitmap(context, courseName, shareUrl, bitmap)
@@ -510,7 +510,7 @@ fun ManualCourseEditorDialog(
             onValueChange = { courseName = it },
             label = { Text("课程名称") },
             singleLine = true,
-            shape = RoundedCornerShape(14.dp),
+            shape = SquircleShape(14.dp),
             modifier = Modifier.fillMaxWidth(),
         )
         OutlinedTextField(
@@ -518,14 +518,14 @@ fun ManualCourseEditorDialog(
             onValueChange = { teacher = it },
             label = { Text("教师（选填）") },
             singleLine = true,
-            shape = RoundedCornerShape(14.dp),
+            shape = SquircleShape(14.dp),
             modifier = Modifier.fillMaxWidth(),
         )
 
         drafts.forEachIndexed { idx, draft ->
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
+                shape = SquircleShape(16.dp),
                 color = MaterialTheme.colorScheme.background.copy(alpha = 0.72f),
             ) {
                 Column(
@@ -559,7 +559,7 @@ fun ManualCourseEditorDialog(
                         },
                         label = { Text("教室 / 地点") },
                         singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = SquircleShape(12.dp),
                         modifier = Modifier.fillMaxWidth(),
                     )
 
@@ -593,7 +593,7 @@ fun ManualCourseEditorDialog(
                             },
                             label = { Text("开始周") },
                             singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = SquircleShape(12.dp),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.weight(1f),
                         )
@@ -604,7 +604,7 @@ fun ManualCourseEditorDialog(
                             },
                             label = { Text("结束周") },
                             singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = SquircleShape(12.dp),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.weight(1f),
                         )
@@ -641,7 +641,7 @@ fun ManualCourseEditorDialog(
                                 },
                                 label = { Text("开始节") },
                                 singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
+                                shape = SquircleShape(12.dp),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 modifier = Modifier.weight(1f),
                             )
@@ -654,7 +654,7 @@ fun ManualCourseEditorDialog(
                                 },
                                 label = { Text("结束节") },
                                 singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
+                                shape = SquircleShape(12.dp),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 modifier = Modifier.weight(1f),
                             )
@@ -673,7 +673,7 @@ fun ManualCourseEditorDialog(
                                 },
                                 label = { Text("开始时间") },
                                 singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
+                                shape = SquircleShape(12.dp),
                                 modifier = Modifier.weight(1f),
                             )
                             OutlinedTextField(
@@ -685,7 +685,7 @@ fun ManualCourseEditorDialog(
                                 },
                                 label = { Text("结束时间") },
                                 singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
+                                shape = SquircleShape(12.dp),
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -702,7 +702,7 @@ fun ManualCourseEditorDialog(
                     weekEnd = CampusTime.MAX_WEEK.toString(),
                 )
             },
-            shape = RoundedCornerShape(14.dp),
+            shape = SquircleShape(14.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(44.dp),
@@ -722,7 +722,7 @@ fun ManualCourseEditorDialog(
         ) {
             OutlinedButton(
                 onClick = onDismiss,
-                shape = RoundedCornerShape(14.dp),
+                shape = SquircleShape(14.dp),
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp),
@@ -730,7 +730,7 @@ fun ManualCourseEditorDialog(
                 Text("取消", maxLines = 1, softWrap = false)
             }
             Button(
-                shape = RoundedCornerShape(14.dp),
+                shape = SquircleShape(14.dp),
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp),
@@ -861,7 +861,7 @@ fun WeekPickerBottomSheet(
                 }
                 Surface(
                     color = container,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = SquircleShape(12.dp),
                     modifier = Modifier
                         .height(46.dp)
                         .bounceClickable(scaleDown = 0.9f) {
@@ -916,7 +916,7 @@ fun ShareImportPreviewDialog(
                 }
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = SquircleShape(14.dp),
                     color = MaterialTheme.colorScheme.background.copy(alpha = 0.72f),
                 ) {
                     Column(
@@ -986,7 +986,7 @@ fun ShareImportPreviewDialog(
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = SquircleShape(14.dp),
                     onClick = onDismiss,
                 ) {
                     Text("取消", maxLines = 1, softWrap = false)
@@ -995,7 +995,7 @@ fun ShareImportPreviewDialog(
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = SquircleShape(14.dp),
                     onClick = onConfirm,
                 ) {
                     Text("确认导入", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
@@ -1006,7 +1006,7 @@ fun ShareImportPreviewDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp),
-                shape = RoundedCornerShape(14.dp),
+                shape = SquircleShape(14.dp),
                 onClick = onDismiss,
             ) {
                 Text("知道了", maxLines = 1, softWrap = false)

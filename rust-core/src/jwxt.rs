@@ -17,6 +17,8 @@ const GRADE_SERVICE: &str =
     "https://jwxt.whut.edu.cn/jwapp/sys/cjcx/*default/index.do?forceCas=1";
 const EXAM_SERVICE: &str =
     "https://jwxt.whut.edu.cn/jwapp/sys/wdkwapp/*default/index.do?forceCas=1";
+const EXAM_REFERER_URL: &str =
+    "https://jwxt.whut.edu.cn/jwapp/sys/wdkwapp/*default/index.do";
 const CHANGE_ROLE_URL: &str = "https://jwxt.whut.edu.cn/jwapp/sys/homeapp/api/home/changeAppRole.do?appRole=ef212c48c8f84be79acbd9d81b090f51";
 const CURRENT_USER_URL: &str =
     "https://jwxt.whut.edu.cn/jwapp/sys/homeapp/api/home/currentUser.do";
@@ -171,19 +173,103 @@ pub fn parse_bachelor_grade_rows(rows: &[Value]) -> Vec<GradeItem> {
     results
 }
 
+fn extract_bachelor_exam_container(json: &Value) -> Option<&Value> {
+    if json.is_object() && (json.get("arranged").is_some() || json.get("notArranged").is_some()) {
+        return Some(json);
+    }
+    for root_key in ["datas", "data"] {
+        if let Some(root) = json.get(root_key).and_then(Value::as_object) {
+            if let Some(nested) = root.get("queryMyExamArrangeMent") {
+                if nested.is_object() {
+                    return Some(nested);
+                }
+            }
+            if root.contains_key("arranged") || root.contains_key("notArranged") {
+                return json.get(root_key);
+            }
+        }
+    }
+    None
+}
+
+fn extract_exam_array(container: &Value, key: &str) -> Result<Option<Vec<Value>>, IwutError> {
+    match container.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(arr)) => Ok(Some(arr.clone())),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            match serde_json::from_str::<Value>(trimmed) {
+                Ok(Value::Array(arr)) => Ok(Some(arr)),
+                _ => Err(IwutError::Parse {
+                    detail: format!("invalid {key} string array in exam response"),
+                }),
+            }
+        }
+        Some(_) => Err(IwutError::Parse {
+            detail: format!("invalid {key} field in exam response"),
+        }),
+    }
+}
+
+fn parse_bachelor_exam_row_time(row: &Value) -> ParsedExamTime {
+    let summary_time = parse_exam_time(&clean_str(&row["KSSJMS"]), false);
+    if !summary_time.date.is_empty() {
+        return summary_time;
+    }
+    let ksrq = clean_str(&row["KSRQ"]).replace('.', "-");
+    if ksrq.is_empty() {
+        return ParsedExamTime::default();
+    }
+    let kssj = clean_str(&row["KSSJ"]);
+    let jssj = clean_str(&row["JSSJ"]);
+    let combined = if kssj.contains('-') {
+        format!("{ksrq} {kssj}")
+    } else if !kssj.is_empty() && !jssj.is_empty() {
+        format!("{ksrq} {kssj}-{jssj}")
+    } else {
+        return ParsedExamTime::default();
+    };
+    parse_exam_time(&combined, false)
+}
+
 pub fn parse_bachelor_exam_response(json: &Value) -> Result<Vec<ExamItem>, IwutError> {
-    let arranged = json
-        .get("arranged")
-        .and_then(Value::as_array)
-        .ok_or_else(|| IwutError::Parse {
+    if let Some(code_val) = json.get("code") {
+        let code_str = match code_val {
+            Value::String(s) => s.trim().to_string(),
+            Value::Number(n) => n.to_string(),
+            _ => String::new(),
+        };
+        if !code_str.is_empty() && !matches!(code_str.as_str(), "0" | "200") {
+            let msg = clean_str(&json["msg"]);
+            let message = if msg.is_empty() {
+                clean_str(&json["message"])
+            } else {
+                msg
+            };
+            let detail = if message.is_empty() {
+                format!("exam response returned error code {code_str}")
+            } else {
+                message
+            };
+            return Err(IwutError::Parse { detail });
+        }
+    }
+
+    let container = extract_bachelor_exam_container(json).ok_or_else(|| IwutError::Parse {
+        detail: "missing arranged array in exam response".into(),
+    })?;
+    let arranged_opt = extract_exam_array(container, "arranged")?;
+    let not_arranged_opt = extract_exam_array(container, "notArranged")?;
+    if arranged_opt.is_none() && not_arranged_opt.is_none() {
+        return Err(IwutError::Parse {
             detail: "missing arranged array in exam response".into(),
-        })?;
-    let not_arranged = json
-        .get("notArranged")
-        .and_then(Value::as_array)
-        .ok_or_else(|| IwutError::Parse {
-            detail: "missing notArranged array in exam response".into(),
-        })?;
+        });
+    }
+    let arranged = arranged_opt.unwrap_or_default();
+    let not_arranged = not_arranged_opt.unwrap_or_default();
 
     let mut arranged_exams = Vec::with_capacity(arranged.len() + not_arranged.len());
     for (idx, row) in arranged.iter().enumerate() {
@@ -203,7 +289,19 @@ pub fn parse_bachelor_exam_response(json: &Value) -> Result<Vec<ExamItem>, IwutE
             .collect::<Vec<_>>()
             .join("-")
         );
-        let time = parse_exam_time(&clean_str(&row["KSSJMS"]), false);
+        let time = parse_bachelor_exam_row_time(row);
+        let location = [row.get("JASMC"), row.get("KSDD"), row.get("JXDD")]
+            .into_iter()
+            .flatten()
+            .map(clean_str)
+            .find(|s| !s.is_empty())
+            .unwrap_or_default();
+        let description = [row.get("KSSM"), row.get("KSLXDM_DISPLAY")]
+            .into_iter()
+            .flatten()
+            .map(clean_str)
+            .find(|s| !s.is_empty())
+            .unwrap_or_default();
         arranged_exams.push(ExamItem {
             id,
             course_name,
@@ -215,10 +313,10 @@ pub fn parse_bachelor_exam_response(json: &Value) -> Result<Vec<ExamItem>, IwutE
             end_time: time.end_time,
             start_at: time.start_at,
             end_at: time.end_at,
-            location: clean_str(&row["JASMC"]),
+            location,
             seat: clean_str(&row["ZWH"]),
             teacher: clean_str(&row["SKJS"]),
-            description: clean_str(&row["KSSM"]),
+            description,
             arranged: true,
         });
     }
@@ -267,8 +365,18 @@ fn require_bachelor_exam_row(row: &Value) -> Result<(String, String), IwutError>
             detail: "bachelor exam row must be an object".into(),
         });
     }
-    let course_code = clean_str(&row["KCH"]);
-    let course_name = clean_str(&row["KCM"]);
+    let course_code = [row.get("KCH"), row.get("KCDM")]
+        .into_iter()
+        .flatten()
+        .map(clean_str)
+        .find(|s| !s.is_empty())
+        .unwrap_or_default();
+    let course_name = [row.get("KCM"), row.get("KCMC")]
+        .into_iter()
+        .flatten()
+        .map(clean_str)
+        .find(|s| !s.is_empty())
+        .unwrap_or_default();
     if course_code.is_empty() && course_name.is_empty() {
         return Err(IwutError::Parse {
             detail: "bachelor exam row missing KCH and KCM".into(),
@@ -571,6 +679,8 @@ pub async fn fetch_bachelor_exams(
         client
             .post(EXAM_LIST_URL)
             .header("X-Requested-With", "XMLHttpRequest")
+            .header("Referer", EXAM_REFERER_URL)
+            .header("Accept", "application/json, text/javascript, */*; q=0.01")
             .form(&[("XNXQDM", resolved_term.as_str())]),
         policy_failure,
         "queryMyExamArrangeMent.do",
@@ -885,5 +995,96 @@ mod tests {
 
         let empty_resolved = resolve_exam_term("", || async { Ok(String::new()) }).await;
         assert!(matches!(empty_resolved, Err(IwutError::Parse { .. })));
+    }
+
+    #[test]
+    fn test_bachelor_exam_parser_handles_emap_envelopes_and_fallbacks() {
+        // 1. Live EMAP nested envelope: datas.queryMyExamArrangeMent
+        let emap = json!({
+            "code": "0",
+            "datas": {
+                "queryMyExamArrangeMent": {
+                    "arranged": [
+                        {
+                            "KCH": "MATH101",
+                            "KCM": "高等数学",
+                            "KSRQ": "2026.01.12",
+                            "KSSJ": "09:00",
+                            "JSSJ": "11:00",
+                            "KSDD": "鉴二-204",
+                            "ZWH": "18",
+                            "KSLXDM_DISPLAY": "期末闭卷"
+                        }
+                    ],
+                    "notArranged": [
+                        {
+                            "KCDM": "PE102",
+                            "KCMC": "大学体育",
+                            "SKJS": "李老师"
+                        }
+                    ]
+                }
+            }
+        });
+        let parsed = parse_bachelor_exam_response(&emap).expect("parse EMAP envelope");
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].course_name, "高等数学");
+        assert_eq!(parsed[0].date, "2026-01-12");
+        assert_eq!(parsed[0].start_time, "09:00");
+        assert_eq!(parsed[0].end_time, "11:00");
+        assert_eq!(parsed[0].location, "鉴二-204");
+        assert_eq!(parsed[0].description, "期末闭卷");
+        assert_eq!(parsed[1].course_code, "PE102");
+        assert_eq!(parsed[1].course_name, "大学体育");
+        assert!(!parsed[1].arranged);
+
+        // 2. Direct datas / data envelope and omitted or null notArranged
+        let direct_datas = json!({
+            "datas": {
+                "arranged": [{ "KCH": "CS201", "KCM": "编译原理", "KSSJMS": "2026-06-22 14:00-16:00" }],
+                "notArranged": null
+            }
+        });
+        assert_eq!(
+            parse_bachelor_exam_response(&direct_datas)
+                .expect("direct datas envelope")
+                .len(),
+            1
+        );
+
+        let direct_data = json!({
+            "data": {
+                "arranged": [{ "KCH": "CS202", "KCM": "数据库" }]
+            }
+        });
+        assert_eq!(
+            parse_bachelor_exam_response(&direct_data)
+                .expect("direct data envelope")
+                .len(),
+            1
+        );
+
+        // 3. Stringified JSON array inside arranged
+        let stringified = json!({
+            "datas": {
+                "queryMyExamArrangeMent": {
+                    "arranged": "[{\"KCH\":\"CS203\",\"KCM\":\"网络\",\"KSRQ\":\"2026-06-25\",\"KSSJ\":\"08:30-10:30\"}]"
+                }
+            }
+        });
+        let s_parsed = parse_bachelor_exam_response(&stringified).expect("stringified array");
+        assert_eq!(s_parsed[0].start_time, "08:30");
+        assert_eq!(s_parsed[0].end_time, "10:30");
+
+        // 4. Non-zero code and empty object are rejected cleanly
+        let err_code = json!({ "code": "500", "msg": "会话已过期" });
+        assert!(matches!(
+            parse_bachelor_exam_response(&err_code),
+            Err(IwutError::Parse { detail }) if detail.contains("会话已过期")
+        ));
+        assert!(matches!(
+            parse_bachelor_exam_response(&json!({})),
+            Err(IwutError::Parse { .. })
+        ));
     }
 }

@@ -1,12 +1,28 @@
 package dev.iwut.fortress.ui
 
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import dev.iwut.fortress.data.BuiltinPalettes
+import dev.iwut.fortress.data.CourseEntity
+import dev.iwut.fortress.data.CourseSource
+import dev.iwut.fortress.ui.components.SquircleShape
 import dev.iwut.fortress.ui.tools.CURATED_PALETTE_SWATCHES
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import uniffi.iwut_core.IwutException
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class UiPolishRegressionTest {
 
     private val lightBackdrop = Color.White
@@ -64,6 +80,102 @@ class UiPolishRegressionTest {
             assertTrue("Expected #RRGGBB hex token, got: $token", hex6Regex.matches(token))
             assertNotNull("parsePaletteColor failed for token: $token", parsePaletteColor(token))
         }
+    }
+
+    @Test
+    fun defaultPalette_isTenHarmonizedHexColorsWithWhiteInkAtDefaultOpacity() {
+        val defaultPalette = BuiltinPalettes.ALL.first { it.name == BuiltinPalettes.DEFAULT_NAME }
+        val tokens = parsePaletteColorsJson(defaultPalette.colorsJson)
+        assertEquals("Default palette should contain 10 harmonized hues", 10, tokens.size)
+        assertEquals("Default palette colors must be unique", tokens.size, tokens.toSet().size)
+
+        tokens.forEach { token ->
+            assertTrue("Expected #RRGGBB hex token in default palette, got: $token", hex6Regex.matches(token))
+            val color = parsePaletteColor(token)
+            assertNotNull("Failed to parse default palette color: $token", color)
+            assertEquals(
+                "Expected crisp white text on $token (0.85f) in light mode",
+                Color.White,
+                resolveBlendedTextColor(color!!, lightBackdrop, opacity = 0.85f),
+            )
+            assertEquals(
+                "Expected crisp white text on $token (0.85f) in dark mode",
+                Color.White,
+                resolveBlendedTextColor(color, darkBackdrop, opacity = 0.85f),
+            )
+        }
+    }
+
+    @Test
+    fun squircleShape_generatesValidOutlinesAcrossRadiiAndDirections() {
+        val density = Density(density = 3f)
+        val shapes = listOf(
+            SquircleShape(0.dp) to Size(120f, 80f),
+            SquircleShape(10.dp) to Size(120f, 80f),
+            SquircleShape(16.dp) to Size(300f, 200f),
+            SquircleShape(topStart = 28.dp, topEnd = 28.dp, bottomEnd = 0.dp, bottomStart = 0.dp) to Size(1080f, 600f),
+            SquircleShape(24.dp) to Size(28f, 160f),
+        )
+        for ((shape, size) in shapes) {
+            for (dir in listOf(LayoutDirection.Ltr, LayoutDirection.Rtl)) {
+                val outline = shape.createOutline(size, dir, density)
+                val bounds = outline.bounds
+                assertTrue("Expected positive width for $shape $dir", bounds.width > 0f)
+                assertTrue("Expected positive height for $shape $dir", bounds.height > 0f)
+                if (shape.topStart == SquircleShape(0.dp).topStart &&
+                    shape.topEnd == SquircleShape(0.dp).topEnd &&
+                    shape.bottomEnd == SquircleShape(0.dp).bottomEnd &&
+                    shape.bottomStart == SquircleShape(0.dp).bottomStart
+                ) {
+                    assertTrue(outline is Outline.Rectangle)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun computeDayColumnWeights_compressesEmptyWeekendsAndExpandsOccupiedOnes() {
+        fun courseOn(day: Int) = CourseEntity(
+            name = "测试课程",
+            room = "鉴一101",
+            teacher = "张老师",
+            dayOfWeek = day,
+            sectionStart = 1,
+            sectionEnd = 2,
+            weekStart = 1,
+            weekEnd = 16,
+            source = CourseSource.IMPORTED,
+        )
+
+        val weekdayOnly = computeDayColumnWeights(listOf(courseOn(1), courseOn(5)))
+        assertEquals(7, weekdayOnly.size)
+        for (i in 0..4) assertEquals(1.0f, weekdayOnly[i], 0.0001f)
+        assertEquals(0.68f, weekdayOnly[5], 0.0001f)
+        assertEquals(0.68f, weekdayOnly[6], 0.0001f)
+
+        val withSat = computeDayColumnWeights(listOf(courseOn(3), courseOn(6)))
+        assertEquals(1.0f, withSat[5], 0.0001f)
+        assertEquals(0.68f, withSat[6], 0.0001f)
+
+        val withBoth = computeDayColumnWeights(listOf(courseOn(6), courseOn(7)))
+        assertEquals(1.0f, withBoth[5], 0.0001f)
+        assertEquals(1.0f, withBoth[6], 0.0001f)
+    }
+
+    @Test
+    fun formatFriendlyError_translatesRawEnglishMessages() {
+        val rawExamErr = formatFriendlyError(IwutException.Parse("missing arranged array in exam response"))
+        assertTrue("Expected Chinese exam format error, got: $rawExamErr", rawExamErr.contains("教务系统"))
+        assertFalse("Should not leak raw English: $rawExamErr", rawExamErr.contains("missing arranged"))
+
+        val rawTimeout = formatFriendlyError(IwutException.Network("request timed out"))
+        assertTrue(rawTimeout.contains("超时"))
+
+        val rawMismatch = formatFriendlyError(IwutException.Parse("session student_id mismatch"))
+        assertTrue(rawMismatch.contains("不一致"))
+
+        val chineseErr = formatFriendlyError(IwutException.Parse("会话已过期，请重新登录"))
+        assertEquals("会话已过期，请重新登录", chineseErr)
     }
 
     @Test

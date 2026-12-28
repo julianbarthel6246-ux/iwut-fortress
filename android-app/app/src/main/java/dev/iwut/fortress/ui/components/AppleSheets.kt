@@ -1,14 +1,18 @@
 package dev.iwut.fortress.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -55,6 +60,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -78,12 +87,28 @@ fun FortressBottomSheet(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val contentReveal = remember { Animatable(0f) }
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val revealOffsetPx = with(density) { 16.dp.toPx() }
+
+    LaunchedEffect(Unit) {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        contentReveal.animateTo(
+            targetValue = 1f,
+            animationSpec = spring(
+                dampingRatio = 0.80f,
+                stiffness = 380f,
+            ),
+        )
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        shape = SquircleShape(topStart = 28.dp, topEnd = 28.dp, bottomEnd = 0.dp, bottomStart = 0.dp),
         containerColor = containerColor,
+        scrimColor = Color.Black.copy(alpha = 0.36f),
         tonalElevation = 0.dp,
         dragHandle = {
             BottomSheetDefaults.DragHandle(
@@ -102,6 +127,14 @@ fun FortressBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .graphicsLayer {
+                    val p = contentReveal.value
+                    alpha = p.coerceIn(0f, 1f)
+                    translationY = (1f - p) * revealOffsetPx
+                    val s = 0.985f + 0.015f * p
+                    scaleX = s
+                    scaleY = s
+                }
                 .imePadding()
                 .navigationBarsPadding()
                 .then(scrollModifier)
@@ -179,7 +212,7 @@ fun AppleConfirmSheet(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Surface(
-                shape = RoundedCornerShape(14.dp),
+                shape = SquircleShape(14.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f),
                 modifier = Modifier
                     .weight(1f)
@@ -199,7 +232,7 @@ fun AppleConfirmSheet(
             }
             Button(
                 onClick = onConfirm,
-                shape = RoundedCornerShape(14.dp),
+                shape = SquircleShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (destructive) {
                         MaterialTheme.colorScheme.error
@@ -210,7 +243,8 @@ fun AppleConfirmSheet(
                 ),
                 modifier = Modifier
                     .weight(1f)
-                    .height(48.dp),
+                    .height(48.dp)
+                    .bounceClickable(scaleDown = 0.96f, onClick = onConfirm),
             ) {
                 Text(
                     text = confirmText,
@@ -254,7 +288,7 @@ fun AppleSubScreenScaffold(
                     .background(containerColor)
                     .statusBarsPadding()
                     .height(52.dp)
-                    .padding(horizontal = 12.dp),
+                    .padding(horizontal = 16.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxSize(),
@@ -269,6 +303,11 @@ fun AppleSubScreenScaffold(
                                 .size(36.dp)
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.surface)
+                                .border(
+                                    width = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                                    shape = CircleShape,
+                                )
                                 .bounceClickable(scaleDown = 0.88f, onClick = onBack),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -276,7 +315,9 @@ fun AppleSubScreenScaffold(
                                 imageVector = Icons.Rounded.ChevronLeft,
                                 contentDescription = "返回",
                                 tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(22.dp),
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .offset(x = (-1).dp),
                             )
                         }
                     }
@@ -336,17 +377,23 @@ fun FloatingTopToast(
         enter = slideInVertically(
             initialOffsetY = { -it },
             animationSpec = spring(dampingRatio = 0.76f, stiffness = 420f),
+        ) + scaleIn(
+            initialScale = 0.94f,
+            animationSpec = spring(dampingRatio = 0.76f, stiffness = 420f),
         ) + fadeIn(tween(160)),
         exit = slideOutVertically(
             targetOffsetY = { -it },
             animationSpec = spring(stiffness = 480f),
+        ) + scaleOut(
+            targetScale = 0.94f,
+            animationSpec = tween(120),
         ) + fadeOut(tween(120)),
         modifier = modifier,
     ) {
         if (message != null) {
             val accent = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = SquircleShape(16.dp),
                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
                 border = BorderStroke(
                     width = 0.7.dp,

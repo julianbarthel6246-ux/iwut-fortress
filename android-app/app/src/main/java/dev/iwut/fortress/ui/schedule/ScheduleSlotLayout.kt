@@ -49,14 +49,16 @@ private val CORE_SECTIONS: List<Int> = listOf(1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 1
 private val COLLAPSIBLE_SECTIONS: Set<Int> = setOf(6, 7, 13)
 
 private val FALLBACK_CARD_COLORS: List<Color> = listOf(
-    Color(0xFF5B9BD5),
-    Color(0xFF70AD47),
-    Color(0xFFED7D31),
-    Color(0xFFA855F7),
-    Color(0xFFEC4899),
-    Color(0xFF14B8A6),
-    Color(0xFFF59E0B),
-    Color(0xFF6366F1),
+    Color(0xFF3474D4),
+    Color(0xFF1F8267),
+    Color(0xFFC24F36),
+    Color(0xFF6254C9),
+    Color(0xFFBC4372),
+    Color(0xFF207A9E),
+    Color(0xFFAE6516),
+    Color(0xFF3E7E42),
+    Color(0xFF874CAC),
+    Color(0xFF405CBA),
 )
 
 /**
