@@ -3,10 +3,9 @@ package dev.iwut.fortress.ui
 import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -42,10 +41,20 @@ import dev.iwut.fortress.notification.CampusTime
 import dev.iwut.fortress.notification.ReminderScheduler
 import dev.iwut.fortress.sandbox.IsolatedShareParserClient
 import dev.iwut.fortress.security.LockState
+import dev.iwut.fortress.ui.campus.CampusScreen
+import dev.iwut.fortress.ui.campus.CampusViewModel
+import dev.iwut.fortress.ui.campus.ExamsScreen
+import dev.iwut.fortress.ui.campus.GradesScreen
+import dev.iwut.fortress.ui.campus.NotificationsScreen
 import dev.iwut.fortress.ui.schedule.ScheduleScreen
 import dev.iwut.fortress.ui.schedule.ScheduleViewModel
 import dev.iwut.fortress.ui.security.BiometricLockOverlay
+import dev.iwut.fortress.ui.security.SecurityScreen
+import dev.iwut.fortress.ui.security.SecurityViewModel
+import dev.iwut.fortress.ui.tools.ToolsScreen
+import dev.iwut.fortress.ui.tools.ToolsViewModel
 import dev.iwut.fortress.widget.WidgetAlarmReceiver
+import dev.iwut.fortress.wlan.WlanLoginRunner
 import kotlinx.coroutines.flow.MutableStateFlow
 
 private enum class FortressTab(val label: String, val icon: ImageVector) {
@@ -53,6 +62,13 @@ private enum class FortressTab(val label: String, val icon: ImageVector) {
     CAMPUS("校园", Icons.Rounded.School),
     TOOLS("工具", Icons.Rounded.Build),
     SECURITY("安全", Icons.Rounded.Security),
+}
+
+private enum class CampusRoute {
+    HUB,
+    GRADES,
+    EXAMS,
+    NOTIFICATIONS,
 }
 
 class MainActivity : FragmentActivity() {
@@ -121,12 +137,15 @@ private fun FortressRoot(
     onApplyFlagSecure: (Boolean) -> Unit,
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
+    var campusRoute by remember { mutableStateOf(CampusRoute.HUB) }
     var repository by remember { mutableStateOf<CampusRepository?>(null) }
+    var repoGeneration by remember { mutableIntStateOf(0) }
+    var showWipedBanner by remember { mutableStateOf(false) }
     var initError by remember { mutableStateOf<String?>(null) }
     val lockState by app.sessionLock.lockState.collectAsState()
     val pendingDeepLink by pendingDeepLinkFlow.collectAsState()
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(repoGeneration) {
         runCatching { app.getRepository() }
             .onSuccess { repository = it }
             .onFailure { err -> initError = err.message ?: "安全存储初始化失败" }
@@ -149,74 +168,175 @@ private fun FortressRoot(
                 }
             }
         } else {
+            val scheduleMutatedCallback: suspend (
+                courses: List<dev.iwut.fortress.data.CourseEntity>,
+                exams: List<dev.iwut.fortress.data.ExamEntity>,
+                settings: dev.iwut.fortress.data.AppSettingsEntity,
+                termStart: String,
+            ) -> Unit = { courses, exams, settings, termStart ->
+                ReminderScheduler.rescheduleAll(app, courses, exams, settings, termStart)
+                val intervals = CampusTime.buildCourseDndIntervals(
+                    courses = courses,
+                    termStart = termStart,
+                    nowMs = System.currentTimeMillis(),
+                )
+                CourseDndScheduler.sync(app, settings.courseDndEnabled, intervals)
+                WidgetAlarmReceiver.refreshAllAndSchedule(app)
+            }
+
             val scheduleViewModel: ScheduleViewModel = viewModel(
+                key = "schedule-$repoGeneration",
                 factory = ScheduleViewModel.Factory(
                     repository = loadedRepo,
                     parseShare = { raw -> IsolatedShareParserClient.parse(app, raw) },
-                    onScheduleMutated = { courses, exams, settings, termStart ->
-                        ReminderScheduler.rescheduleAll(app, courses, exams, settings, termStart)
-                        val intervals = CampusTime.buildCourseDndIntervals(
-                            courses = courses,
-                            termStart = termStart,
-                            nowMs = System.currentTimeMillis(),
-                        )
-                        CourseDndScheduler.sync(app, settings.courseDndEnabled, intervals)
-                        WidgetAlarmReceiver.refreshAllAndSchedule(app)
-                    },
+                    onScheduleMutated = scheduleMutatedCallback,
                     onShowChanges = { notices ->
                         ReminderScheduler.showAcademicChanges(app, notices)
                     },
                 ),
             )
-            val uiState by scheduleViewModel.uiState.collectAsState()
+            val campusViewModel: CampusViewModel = viewModel(
+                key = "campus-$repoGeneration",
+                factory = CampusViewModel.Factory(
+                    repository = loadedRepo,
+                    onConnectWlan = { WlanLoginRunner.launchConnect(app, app.vault, showToast = true) },
+                    onScheduleMutated = scheduleMutatedCallback,
+                ),
+            )
+            val toolsViewModel: ToolsViewModel = viewModel(
+                key = "tools-$repoGeneration",
+                factory = ToolsViewModel.Factory(
+                    appContext = app,
+                    repository = loadedRepo,
+                ),
+            )
+            val securityViewModel: SecurityViewModel = viewModel(
+                key = "security-$repoGeneration",
+                factory = SecurityViewModel.Factory(
+                    repository = loadedRepo,
+                    vault = app.vault,
+                    sessionLock = app.sessionLock,
+                    panicWipeManager = app.panicWipeManager,
+                    onRefreshWidgets = { WidgetAlarmReceiver.refreshAllAndSchedule(app) },
+                    onWipeCompleted = {
+                        campusRoute = CampusRoute.HUB
+                        showWipedBanner = true
+                        initError = null
+                        repository = null
+                        repoGeneration += 1
+                    },
+                    initialWipeNotice = showWipedBanner,
+                ),
+            )
 
-            LaunchedEffect(uiState.settings.flagSecureEnabled) {
-                onApplyFlagSecure(uiState.settings.flagSecureEnabled)
+            val scheduleUiState by scheduleViewModel.uiState.collectAsState()
+            val campusUiState by campusViewModel.uiState.collectAsState()
+            val toolsUiState by toolsViewModel.uiState.collectAsState()
+            val securityUiState by securityViewModel.uiState.collectAsState()
+
+            LaunchedEffect(scheduleUiState.settings.flagSecureEnabled) {
+                onApplyFlagSecure(scheduleUiState.settings.flagSecureEnabled)
             }
 
             LaunchedEffect(pendingDeepLink, lockState) {
                 if (lockState != LockState.Unlocked) return@LaunchedEffect
                 val raw = pendingDeepLink ?: return@LaunchedEffect
-                selectedTab = 0
+                selectedTab = FortressTab.SCHEDULE.ordinal
+                campusRoute = CampusRoute.HUB
                 onConsumeDeepLink()
                 scheduleViewModel.ingestShareText(raw)
             }
 
             if (lockState == LockState.Unlocked) {
+                val activeTab = FortressTab.entries[selectedTab]
+                val showBottomBar = !(activeTab == FortressTab.CAMPUS && campusRoute != CampusRoute.HUB)
+
+                BackHandler(enabled = activeTab == FortressTab.CAMPUS && campusRoute != CampusRoute.HUB) {
+                    campusRoute = CampusRoute.HUB
+                }
+
                 Scaffold(
                     bottomBar = {
-                        NavigationBar {
-                            FortressTab.entries.forEachIndexed { index, tab ->
-                                NavigationBarItem(
-                                    selected = selectedTab == index,
-                                    onClick = { selectedTab = index },
-                                    icon = { Icon(tab.icon, contentDescription = tab.label) },
-                                    label = { Text(tab.label) },
-                                )
+                        if (showBottomBar) {
+                            NavigationBar {
+                                FortressTab.entries.forEachIndexed { index, tab ->
+                                    NavigationBarItem(
+                                        selected = selectedTab == index,
+                                        onClick = {
+                                            if (selectedTab == index && tab == FortressTab.CAMPUS) {
+                                                campusRoute = CampusRoute.HUB
+                                            }
+                                            selectedTab = index
+                                        },
+                                        icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                        label = { Text(tab.label) },
+                                    )
+                                }
                             }
                         }
                     },
                 ) { innerPadding ->
-                    when (FortressTab.entries[selectedTab]) {
+                    when (activeTab) {
                         FortressTab.SCHEDULE -> ScheduleScreen(
-                            uiState = uiState,
+                            uiState = scheduleUiState,
                             viewModel = scheduleViewModel,
                             modifier = Modifier.padding(innerPadding),
                         )
-                        FortressTab.CAMPUS -> TabPlaceholderScreen(
-                            title = "校园",
-                            description = "成绩查询、绩点统计、考试安排与校历同步入口已就绪，将在 Task 9 完整接入。",
+                        FortressTab.CAMPUS -> when (campusRoute) {
+                            CampusRoute.HUB -> CampusScreen(
+                                uiState = campusUiState,
+                                onToggleMaskIdentity = campusViewModel::toggleMaskIdentity,
+                                onConnectWlan = campusViewModel::connectWlan,
+                                onOpenWlanCredentials = {
+                                    campusRoute = CampusRoute.HUB
+                                    selectedTab = FortressTab.SECURITY.ordinal
+                                },
+                                onOpenGrades = {
+                                    if (campusUiState.showGradesEntry) {
+                                        campusRoute = CampusRoute.GRADES
+                                    }
+                                },
+                                onOpenExams = { campusRoute = CampusRoute.EXAMS },
+                                onOpenNotifications = { campusRoute = CampusRoute.NOTIFICATIONS },
+                                modifier = Modifier.padding(innerPadding),
+                            )
+                            CampusRoute.GRADES -> GradesScreen(
+                                uiState = campusUiState,
+                                onBack = { campusRoute = CampusRoute.HUB },
+                                onSyncGrades = campusViewModel::syncGrades,
+                                onSubmitSmsCode = campusViewModel::submitSmsCode,
+                                onCancelSmsChallenge = campusViewModel::cancelSmsChallenge,
+                                onClearSyncState = campusViewModel::clearSyncState,
+                                modifier = Modifier.padding(innerPadding),
+                            )
+                            CampusRoute.EXAMS -> ExamsScreen(
+                                uiState = campusUiState,
+                                onBack = { campusRoute = CampusRoute.HUB },
+                                onSyncExams = campusViewModel::syncExams,
+                                onSubmitSmsCode = campusViewModel::submitSmsCode,
+                                onCancelSmsChallenge = campusViewModel::cancelSmsChallenge,
+                                onClearSyncState = campusViewModel::clearSyncState,
+                                modifier = Modifier.padding(innerPadding),
+                            )
+                            CampusRoute.NOTIFICATIONS -> NotificationsScreen(
+                                notifications = campusUiState.notifications,
+                                onBack = { campusRoute = CampusRoute.HUB },
+                                onMarkRead = campusViewModel::markNotificationRead,
+                                onMarkAllRead = campusViewModel::markAllNotificationsRead,
+                                onClearAll = campusViewModel::clearNotifications,
+                                modifier = Modifier.padding(innerPadding),
+                            )
+                        }
+                        FortressTab.TOOLS -> ToolsScreen(
+                            uiState = toolsUiState,
+                            viewModel = toolsViewModel,
                             modifier = Modifier.padding(innerPadding),
                         )
-                        FortressTab.TOOLS -> TabPlaceholderScreen(
-                            title = "工具",
-                            description = "主题配色、课表壁纸、系统日历导出、上课勿扰与校园网快捷登录将在 Task 9 完整接入。",
-                            modifier = Modifier.padding(innerPadding),
-                        )
-                        FortressTab.SECURITY -> SecurityStubScreen(
-                            strongBoxActive = app.vault.isStrongBoxActive(),
-                            flagSecureEnabled = uiState.settings.flagSecureEnabled,
-                            initError = initError,
+                        FortressTab.SECURITY -> SecurityScreen(
+                            activity = activity,
+                            vault = app.vault,
+                            uiState = securityUiState,
+                            viewModel = securityViewModel,
                             modifier = Modifier.padding(innerPadding),
                         )
                     }
@@ -235,51 +355,5 @@ private fun FortressRoot(
                 },
             )
         }
-    }
-}
-
-@Composable
-private fun TabPlaceholderScreen(
-    title: String,
-    description: String,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Text(title, style = MaterialTheme.typography.headlineSmall)
-        Text(
-            text = description,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-@Composable
-private fun SecurityStubScreen(
-    strongBoxActive: Boolean,
-    flagSecureEnabled: Boolean,
-    initError: String?,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text("安全与隐私状态", style = MaterialTheme.typography.headlineSmall)
-        if (initError != null) {
-            Text("• 存储告警：$initError", color = MaterialTheme.colorScheme.error)
-        }
-        Text("• 硬件密钥库：${if (strongBoxActive) "StrongBox 独立安全芯片" else "TEE 可信执行环境"}")
-        Text("• 本地数据库：SQLCipher AES-256 全库加密（禁止云备份与设备迁移）")
-        Text("• 协议核心：Rust + rustls + Zeroizing 内存清零（无 WebView）")
-        Text("• 遥测与热更新：已彻底移除（零第三方服务器通信）")
-        Text("• 界面防窥：FLAG_SECURE ${if (flagSecureEnabled) "已启用" else "已关闭"}")
     }
 }

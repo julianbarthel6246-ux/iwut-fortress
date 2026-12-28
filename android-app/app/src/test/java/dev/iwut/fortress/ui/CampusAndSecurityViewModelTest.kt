@@ -1,0 +1,430 @@
+package dev.iwut.fortress.ui
+
+import android.content.Context
+import android.security.keystore.StrongBoxUnavailableException
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import dev.iwut.fortress.data.AppSettingsEntity
+import dev.iwut.fortress.data.CampusProtocolBridge
+import dev.iwut.fortress.data.CampusRepository
+import dev.iwut.fortress.data.CourseEntity
+import dev.iwut.fortress.data.CourseSource
+import dev.iwut.fortress.data.EncryptedDatabase
+import dev.iwut.fortress.data.GradeEntity
+import dev.iwut.fortress.data.UserProfileEntity
+import dev.iwut.fortress.security.HardwareKeyProvider
+import dev.iwut.fortress.security.KeyBackend
+import dev.iwut.fortress.security.LockState
+import dev.iwut.fortress.security.PanicWipeManager
+import dev.iwut.fortress.security.SessionLockManager
+import dev.iwut.fortress.security.StrongBoxVault
+import dev.iwut.fortress.ui.campus.CampusViewModel
+import dev.iwut.fortress.ui.campus.OfficialPortals
+import dev.iwut.fortress.ui.security.SecurityViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import uniffi.iwut_core.AcademicSystem
+import uniffi.iwut_core.CourseChangeNotice
+import uniffi.iwut_core.CourseItem
+import uniffi.iwut_core.ExamItem
+import uniffi.iwut_core.GradeItem
+import uniffi.iwut_core.GradeSummary
+import uniffi.iwut_core.LabCaptcha
+import uniffi.iwut_core.StudentProfile
+import uniffi.iwut_core.TermSchedule
+import java.io.File
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class CampusAndSecurityViewModelTest {
+    private val testDispatcher = StandardTestDispatcher()
+    private lateinit var context: Context
+    private lateinit var vault: StrongBoxVault
+    private lateinit var db: EncryptedDatabase
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(testDispatcher)
+        context = ApplicationProvider.getApplicationContext()
+        context.getSharedPreferences(StrongBoxVault.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .commit()
+        vault = StrongBoxVault(context, FakeHardwareKeyProvider())
+        db = Room.inMemoryDatabaseBuilder(context, EncryptedDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
+        EncryptedDatabase.closeAndResetInstance()
+        Dispatchers.resetMain()
+    }
+
+    @Test
+    fun test_official_portals_allows_only_whut_edu_cn_and_blocks_third_party() {
+        assertEquals(4, OfficialPortals.ALL.size)
+        for (portal in OfficialPortals.ALL) {
+            assertTrue(
+                "Expected built-in portal to pass allowlist: ${portal.url}",
+                OfficialPortals.isAllowedOfficialPortalUrl(portal.url),
+            )
+            assertFalse(
+                "Built-in portal must never reference tokenteam.net: ${portal.url}",
+                portal.url.contains("tokenteam.net", ignoreCase = true),
+            )
+        }
+
+        val blockedUrls = listOf(
+            "https://classroom-iwut.tokenteam.net",
+            "https://whut.edu.cn.evil.com",
+            "https://evilwhut.edu.cn",
+            "https://.whut.edu.cn",
+            "https://zhlgd.whut.edu.cn/tpass/login?service=https://evil.com/",
+            "https://zhlgd.whut.edu.cn/tpass/login?service=https%3A%2F%2Fevil.com%2F",
+            "https://zhlgd.whut.edu.cn/tpass/login?service=https://zw.whut.edu.cn&service=https://evil.com/",
+            "javascript:alert(1)",
+            "http://user:pass@i.whut.edu.cn",
+            "https://i.whut.edu.cn\\@evil.com",
+            "ftp://i.whut.edu.cn/file",
+            "",
+        )
+        for (bad in blockedUrls) {
+            assertFalse(
+                "Expected disallowed URL to be blocked: $bad",
+                OfficialPortals.isAllowedOfficialPortalUrl(bad),
+            )
+        }
+    }
+
+    @Test
+    fun test_campus_viewmodel_hides_grades_for_master_student_and_shows_for_bachelor() = runTest {
+        val bridge = FakeCampusBridge()
+        val sessionLock = SessionLockManager(vault = vault, scope = this)
+        val repo = CampusRepository(
+            db = db,
+            vault = vault,
+            sessionLock = sessionLock,
+            bridge = bridge,
+        )
+        repo.ensureDefaults()
+
+        val viewModel = CampusViewModel(
+            repository = repo,
+            onConnectWlan = {},
+            onScheduleMutated = { _, _, _, _ -> },
+        )
+        awaitUntil { true }
+
+        // Unbound profile shows Grades entry prompt cleanly.
+        assertTrue(viewModel.uiState.value.showGradesEntry)
+
+        // Master account hides Grades entry.
+        db.campusDao().upsertProfile(
+            UserProfileEntity(
+                studentId = "20249001",
+                name = "研究生测试",
+                cardId = "90001",
+                college = "计算机学院",
+                eduLevel = "硕士",
+                academicSystem = AcademicSystem.MASTER.name,
+                termCode = "2025-2026-2",
+                termStartDate = "2026-03-02",
+                lastSyncedAt = 100L,
+            ),
+        )
+        awaitUntil { viewModel.uiState.value.profile?.academicSystem == AcademicSystem.MASTER.name }
+        assertFalse(viewModel.uiState.value.showGradesEntry)
+
+        // Bachelor account shows Grades entry.
+        db.campusDao().upsertProfile(
+            UserProfileEntity(
+                studentId = "20230001",
+                name = "本科生测试",
+                cardId = "10001",
+                college = "计算机学院",
+                eduLevel = "本科",
+                academicSystem = AcademicSystem.BACHELOR.name,
+                termCode = "2025-2026-2",
+                termStartDate = "2026-03-02",
+                lastSyncedAt = 200L,
+            ),
+        )
+        awaitUntil { viewModel.uiState.value.profile?.academicSystem == AcademicSystem.BACHELOR.name }
+        assertTrue(viewModel.uiState.value.showGradesEntry)
+    }
+
+    @Test
+    fun test_security_viewmodel_panic_wipe_resets_all_ui_state() = runTest {
+        val bridge = FakeCampusBridge()
+        val sessionLock = SessionLockManager(vault = vault, scope = this)
+        val repo = CampusRepository(
+            db = db,
+            vault = vault,
+            sessionLock = sessionLock,
+            bridge = bridge,
+        )
+        repo.ensureDefaults()
+
+        // Seed profile, course, grade, customized settings, wallpaper, and all 3 credential pairs.
+        db.campusDao().upsertProfile(
+            UserProfileEntity(
+                studentId = "20230001",
+                name = "张三",
+                cardId = "12345",
+                college = "计算机学院",
+                eduLevel = "本科",
+                academicSystem = AcademicSystem.BACHELOR.name,
+                termCode = "2025-2026-2",
+                termStartDate = "2026-03-02",
+                lastSyncedAt = 999L,
+            ),
+        )
+        db.campusDao().insertCourses(
+            listOf(
+                CourseEntity(
+                    name = "高等数学",
+                    room = "鉴主101",
+                    teacher = "李老师",
+                    dayOfWeek = 1,
+                    sectionStart = 1,
+                    sectionEnd = 2,
+                    weekStart = 1,
+                    weekEnd = 16,
+                    source = CourseSource.IMPORTED,
+                ),
+            ),
+        )
+        db.campusDao().insertGrades(
+            listOf(
+                GradeEntity(
+                    id = "g1",
+                    term = "2025-2026-1",
+                    courseName = "高等数学",
+                    courseCode = "MATH101",
+                    courseNature = "必修",
+                    totalScore = "92",
+                    credits = "5.0",
+                    gradePoint = 4.2,
+                    retakeLabel = "",
+                ),
+            ),
+        )
+        db.campusDao().upsertSettings(
+            AppSettingsEntity(
+                flagSecureEnabled = false,
+                widgetPrivacyMask = true,
+                strictTlsPinning = false,
+                wallpaperUri = "file:///tmp/bg.img",
+            ),
+        )
+        val wallpaperDir = File(context.filesDir, PanicWipeManager.WALLPAPERS_DIR).apply { mkdirs() }
+        val wallpaperFile = File(wallpaperDir, "bg.img").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+
+        vault.saveSecret(StrongBoxVault.SLOT_CAS_USER, "20230001".toByteArray(Charsets.UTF_8))
+        vault.saveSecret(StrongBoxVault.SLOT_CAS_PASS, "cas-pass".toByteArray(Charsets.UTF_8))
+        vault.saveSecret(StrongBoxVault.SLOT_LAB_USER, "lab-user".toByteArray(Charsets.UTF_8))
+        vault.saveSecret(StrongBoxVault.SLOT_LAB_PASS, "lab-pass".toByteArray(Charsets.UTF_8))
+        vault.saveSecret(StrongBoxVault.SLOT_WLAN_USER, "wlan-user".toByteArray(Charsets.UTF_8))
+        vault.saveSecret(StrongBoxVault.SLOT_WLAN_PASS, "wlan-pass".toByteArray(Charsets.UTF_8))
+
+        var integrationsCancelled = false
+        var widgetsReset = false
+        var wipeCallbackCalled = false
+        val panicWipeManager = PanicWipeManager(
+            context = context,
+            vault = vault,
+            sessionLock = sessionLock,
+            clearRustSession = { bridge.clearSession() },
+            defaultCancelSystemIntegrations = { integrationsCancelled = true },
+            defaultResetWidgetsAfterWipe = { widgetsReset = true },
+        )
+
+        val viewModel = SecurityViewModel(
+            repository = repo,
+            vault = vault,
+            sessionLock = sessionLock,
+            panicWipeManager = panicWipeManager,
+            onRefreshWidgets = {},
+            onWipeCompleted = { wipeCallbackCalled = true },
+        )
+        awaitUntil { viewModel.uiState.value.profile != null }
+        assertTrue(viewModel.uiState.value.hasCasCredentials)
+        assertTrue(viewModel.uiState.value.hasLabCredentials)
+        assertTrue(viewModel.uiState.value.hasWlanCredentials)
+        assertFalse(viewModel.uiState.value.settings.flagSecureEnabled)
+
+        viewModel.executePanicWipe()
+        awaitUntil { viewModel.uiState.value.wipeCompleted }
+
+        assertTrue(integrationsCancelled)
+        assertTrue(widgetsReset)
+        assertTrue(wipeCallbackCalled)
+        assertTrue(bridge.clearSessionCalled)
+        assertFalse(wallpaperFile.exists())
+        assertFalse(vault.hasSecret(StrongBoxVault.SLOT_CAS_USER))
+        assertFalse(vault.hasSecret(StrongBoxVault.SLOT_CAS_PASS))
+        assertFalse(vault.hasSecret(StrongBoxVault.SLOT_LAB_USER))
+        assertFalse(vault.hasSecret(StrongBoxVault.SLOT_LAB_PASS))
+        assertFalse(vault.hasSecret(StrongBoxVault.SLOT_WLAN_USER))
+        assertFalse(vault.hasSecret(StrongBoxVault.SLOT_WLAN_PASS))
+        assertEquals(LockState.Unlocked, sessionLock.lockState.value)
+
+        val stateAfter = viewModel.uiState.value
+        assertNull(stateAfter.profile)
+        assertEquals(AppSettingsEntity(), stateAfter.settings)
+        assertFalse(stateAfter.hasCasCredentials)
+        assertFalse(stateAfter.hasLabCredentials)
+        assertFalse(stateAfter.hasWlanCredentials)
+        assertFalse(stateAfter.biometricLockEnabled)
+    }
+
+    private fun awaitUntil(timeoutMs: Long = 5_000L, predicate: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            testDispatcher.scheduler.advanceUntilIdle()
+            if (predicate()) return
+            Thread.sleep(10L)
+        }
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertTrue("Timed out after ${timeoutMs}ms waiting for condition", predicate())
+    }
+
+    private class FakeHardwareKeyProvider : HardwareKeyProvider {
+        private val keys = mutableMapOf<String, SecretKey>()
+
+        override fun hasKey(alias: String): Boolean = keys.containsKey(alias)
+
+        override fun getOrCreateTier1Key(alias: String): Pair<SecretKey, KeyBackend> {
+            keys[alias]?.let { return it to KeyBackend.TEE }
+            return generate(alias)
+        }
+
+        override fun createTier2BioKey(alias: String): Pair<SecretKey, KeyBackend> = generate(alias)
+
+        override fun getExistingKey(alias: String): SecretKey? = keys[alias]
+
+        override fun deleteKey(alias: String) {
+            keys.remove(alias)
+        }
+
+        override fun createEncryptCipher(alias: String, isTier2: Boolean): Cipher =
+            Cipher.getInstance("AES/GCM/NoPadding").apply {
+                init(Cipher.ENCRYPT_MODE, keys.getValue(alias))
+            }
+
+        override fun createDecryptCipher(alias: String, iv: ByteArray, isTier2: Boolean): Cipher =
+            Cipher.getInstance("AES/GCM/NoPadding").apply {
+                init(Cipher.DECRYPT_MODE, keys.getValue(alias), GCMParameterSpec(128, iv))
+            }
+
+        private fun generate(alias: String): Pair<SecretKey, KeyBackend> {
+            try {
+                throw StrongBoxUnavailableException("test")
+            } catch (_: StrongBoxUnavailableException) {
+                val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+                keys[alias] = key
+                return key to KeyBackend.TEE
+            }
+        }
+    }
+
+    private class FakeCampusBridge : CampusProtocolBridge {
+        var clearSessionCalled: Boolean = false
+
+        override suspend fun bindProfile(username: ByteArray, password: ByteArray): StudentProfile =
+            error("unused")
+
+        override suspend fun clearSession() {
+            clearSessionCalled = true
+        }
+
+        override suspend fun fetchBachelorSchedule(
+            username: ByteArray,
+            password: ByteArray,
+            expectedStudentId: String?,
+        ): TermSchedule = error("unused")
+
+        override suspend fun fetchMasterSchedule(
+            username: ByteArray,
+            password: ByteArray,
+            expectedStudentId: String?,
+        ): TermSchedule = error("unused")
+
+        override suspend fun fetchBachelorGrades(
+            username: ByteArray,
+            password: ByteArray,
+            expectedStudentId: String?,
+        ): List<GradeItem> = emptyList()
+
+        override suspend fun fetchBachelorExams(
+            username: ByteArray,
+            password: ByteArray,
+            termCode: String,
+        ): List<ExamItem> = emptyList()
+
+        override suspend fun fetchMasterExams(
+            username: ByteArray,
+            password: ByteArray,
+            expectedStudentId: String?,
+        ): List<ExamItem> = emptyList()
+
+        override suspend fun fetchLabCaptcha(): LabCaptcha = error("unused")
+
+        override suspend fun fetchLabCourses(
+            username: ByteArray,
+            password: ByteArray,
+            captchaKey: String,
+            captchaCode: String,
+            termStartDate: String,
+        ): List<CourseItem> = emptyList()
+
+        override suspend fun submitCasSmsCode(code: String, allowRoot404: Boolean) = Unit
+
+        override suspend fun fetchMobileCaptcha(): ByteArray = ByteArray(0)
+
+        override suspend fun sendMobileSms(mobile: String, captcha: String) = Unit
+
+        override suspend fun loginMobile(
+            mobile: String,
+            code: String,
+            serviceUrl: String,
+            account: String?,
+        ) = Unit
+
+        override suspend fun setStrictPinning(enabled: Boolean) = Unit
+
+        override fun dedupeCourses(courses: List<CourseItem>): List<CourseItem> = courses
+
+        override fun diffCourseChanges(
+            previous: List<CourseItem>,
+            current: List<CourseItem>,
+            termStart: String,
+            nowMs: Long,
+        ): List<CourseChangeNotice> = emptyList()
+
+        override fun computeGradeSummary(grades: List<GradeItem>): GradeSummary =
+            error("unused")
+    }
+}
