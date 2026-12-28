@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Build
 import android.service.notification.Condition
@@ -102,30 +103,7 @@ object CourseDndScheduler {
 
         val nm = notificationManager(context)
         if (nm?.isNotificationPolicyAccessGranted == true) {
-            val existingId = preferences.getString(KEY_RULE_ID, null)
-            val existingRule = existingId?.let { nm.getAutomaticZenRule(it) }
-            if (!enabled) {
-                if (existingRule != null) {
-                    nm.removeAutomaticZenRule(existingId)
-                }
-                preferences.edit().remove(KEY_RULE_ID).commit()
-            } else if (hasExactAlarmAccess(context)) {
-                if (existingRule == null) {
-                    @Suppress("DEPRECATION")
-                    val rule = AutomaticZenRule(
-                        name,
-                        owner(context),
-                        conditionId(context),
-                        NotificationManager.INTERRUPTION_FILTER_PRIORITY,
-                        true,
-                    )
-                    val newId = nm.addAutomaticZenRule(rule)
-                    preferences.edit().putString(KEY_RULE_ID, newId).commit()
-                } else if (existingRule.name != name) {
-                    existingRule.name = name
-                    nm.updateAutomaticZenRule(existingId, existingRule)
-                }
-            }
+            ensureRuleMatchesStateLocked(context, nm, preferences)
         }
 
         refresh(context)
@@ -141,7 +119,11 @@ object CourseDndScheduler {
         val preferences = prefs(appContext)
         val nm = notificationManager(appContext)
         val access = nm?.isNotificationPolicyAccessGranted == true
-        val ruleEnabled = preferences.getBoolean(KEY_ENABLED, false) && access && hasExactAlarmAccess(appContext)
+        val enabled = preferences.getBoolean(KEY_ENABLED, false)
+        val ruleEnabled = enabled && access && hasExactAlarmAccess(appContext)
+        if (ruleEnabled) {
+            ensureRuleMatchesStateLocked(appContext, nm, preferences)
+        }
         val now = System.currentTimeMillis()
         var active = false
         var nextBoundary: Long? = null
@@ -197,6 +179,41 @@ object CourseDndScheduler {
             runCatching { nm?.removeAutomaticZenRule(ruleId) }
         }
         preferences.edit().clear().commit()
+    }
+
+    private fun ensureRuleMatchesStateLocked(
+        context: Context,
+        nm: NotificationManager,
+        preferences: SharedPreferences,
+    ) {
+        val enabled = preferences.getBoolean(KEY_ENABLED, false)
+        val name = preferences.getString(KEY_NAME, DEFAULT_RULE_NAME) ?: DEFAULT_RULE_NAME
+        val existingId = preferences.getString(KEY_RULE_ID, null)
+        val existingRule = existingId?.let { nm.getAutomaticZenRule(it) }
+        if (!enabled) {
+            if (existingRule != null) {
+                nm.removeAutomaticZenRule(existingId)
+            }
+            if (existingId != null) {
+                preferences.edit().remove(KEY_RULE_ID).commit()
+            }
+        } else if (hasExactAlarmAccess(context)) {
+            if (existingRule == null) {
+                @Suppress("DEPRECATION")
+                val rule = AutomaticZenRule(
+                    name,
+                    owner(context),
+                    conditionId(context),
+                    NotificationManager.INTERRUPTION_FILTER_PRIORITY,
+                    true,
+                )
+                val newId = nm.addAutomaticZenRule(rule)
+                preferences.edit().putString(KEY_RULE_ID, newId).commit()
+            } else if (existingRule.name != name) {
+                existingRule.name = name
+                nm.updateAutomaticZenRule(existingId, existingRule)
+            }
+        }
     }
 
     private fun publishCondition(

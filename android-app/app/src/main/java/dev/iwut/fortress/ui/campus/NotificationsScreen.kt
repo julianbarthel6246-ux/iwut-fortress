@@ -41,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.iwut.fortress.data.AcademicNotificationEntity
 import dev.iwut.fortress.notification.CampusTime
+import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
 import java.time.format.DateTimeFormatter
@@ -218,17 +219,75 @@ private fun NotificationCard(
     }
 }
 
-private fun parseDetailLines(detailJson: String): List<String> = runCatching {
+internal fun parseDetailLines(detailJson: String): List<String> = runCatching {
     if (detailJson.isBlank()) return emptyList()
-    val obj = JSONObject(detailJson)
+    val items = JSONArray(detailJson)
     buildList {
-        val keys = obj.keys()
-        while (keys.hasNext()) {
-            val k = keys.next()
-            val v = obj.opt(k)?.toString()?.trim().orEmpty()
-            if (v.isNotEmpty() && v != "null") {
-                add("$k：$v")
+        for (i in 0 until items.length()) {
+            val obj = items.optJSONObject(i) ?: continue
+            val prev = if (obj.isNull("previous")) null else obj.optJSONObject("previous")
+            val curr = if (obj.isNull("current")) null else obj.optJSONObject("current")
+            val prevWeeks = formatDetailWeeks(obj.optJSONArray("previousWeeks"))
+            val currWeeks = formatDetailWeeks(obj.optJSONArray("currentWeeks"))
+            when {
+                prev != null && curr != null -> {
+                    add("• 原：${joinDetailParts(prevWeeks, formatDetailMeeting(prev))}")
+                    add("• 新：${joinDetailParts(currWeeks, formatDetailMeeting(curr))}")
+                }
+                prev != null -> add("• 取消：${joinDetailParts(prevWeeks, formatDetailMeeting(prev))}")
+                curr != null -> add("• 新增：${joinDetailParts(currWeeks, formatDetailMeeting(curr))}")
             }
         }
-    }.take(4)
+    }.take(8)
 }.getOrDefault(emptyList())
+
+private val DETAIL_WEEKDAYS = arrayOf("", "周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+private fun formatDetailWeeks(weeksArray: JSONArray?): String {
+    if (weeksArray == null || weeksArray.length() == 0) return ""
+    val weeks = buildList {
+        for (i in 0 until weeksArray.length()) {
+            val w = weeksArray.optInt(i, -1)
+            if (w > 0) add(w)
+        }
+    }.distinct().sorted()
+    if (weeks.isEmpty()) return ""
+    val ranges = mutableListOf<Pair<Int, Int>>()
+    var start = weeks[0]
+    var end = weeks[0]
+    for (w in weeks.drop(1)) {
+        if (w == end + 1) {
+            end = w
+        } else {
+            ranges += start to end
+            start = w
+            end = w
+        }
+    }
+    ranges += start to end
+    val formatted = ranges.joinToString("、") { (s, e) -> if (s == e) "$s" else "$s-$e" }
+    return "第${formatted}周"
+}
+
+private fun formatDetailMeeting(meeting: JSONObject): String {
+    val day = meeting.optInt("day", 0)
+    val dayLabel = DETAIL_WEEKDAYS.getOrElse(day) { "周?" }
+    val startTime = meeting.optNonBlankString("startTime")
+    val endTime = meeting.optNonBlankString("endTime")
+    val slotLabel = if (startTime != null && endTime != null) {
+        "$dayLabel $startTime-$endTime"
+    } else {
+        val secStart = meeting.optInt("sectionStart", 0)
+        val secEnd = meeting.optInt("sectionEnd", secStart)
+        if (secStart == secEnd) "$dayLabel 第${secStart}节" else "$dayLabel 第${secStart}-${secEnd}节"
+    }
+    val room = meeting.optNonBlankString("room") ?: "教室待定"
+    val teacher = meeting.optNonBlankString("teacher")
+    return if (teacher != null) "$slotLabel $room（$teacher）" else "$slotLabel $room"
+}
+
+private fun JSONObject.optNonBlankString(key: String): String? =
+    if (isNull(key)) null else optString(key).trim().takeIf { it.isNotEmpty() }
+
+private fun joinDetailParts(weeks: String, meeting: String): String =
+    if (weeks.isEmpty()) meeting else "$weeks $meeting"

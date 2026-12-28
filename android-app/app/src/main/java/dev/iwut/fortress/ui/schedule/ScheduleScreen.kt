@@ -213,7 +213,7 @@ fun ScheduleScreen(
             onEditCourse = { name, slots ->
                 editingCourse = name to slots
             },
-            onDeleteCourse = { name -> viewModel.deleteCourseByName(name) },
+            onDeleteCourse = { name, source -> viewModel.deleteCourseByName(name, source) },
             onColorOverride = { name, hex -> viewModel.setCourseColorOverride(name, hex) },
             onShareCourse = { name, teacher, slots ->
                 activeCluster = null

@@ -241,6 +241,12 @@ private fun FortressRoot(
                 onApplyFlagSecure(scheduleUiState.settings.flagSecureEnabled)
             }
 
+            LaunchedEffect(campusUiState.showGradesEntry) {
+                if (!campusUiState.showGradesEntry && campusRoute == CampusRoute.GRADES) {
+                    campusRoute = CampusRoute.HUB
+                }
+            }
+
             LaunchedEffect(pendingDeepLink, lockState) {
                 if (lockState != LockState.Unlocked) return@LaunchedEffect
                 val raw = pendingDeepLink ?: return@LaunchedEffect

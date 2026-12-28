@@ -178,9 +178,10 @@ fun ToolsScreen(
         viewModel.refreshSystemPermissions()
         val action = pendingReminderAction
         pendingReminderAction = null
-        action?.invoke()
-        if (!granted) {
-            viewModel.showError("未授予通知权限，提醒可能无法显示")
+        if (granted) {
+            action?.invoke()
+        } else {
+            viewModel.showError("未授予通知权限，无法开启提醒")
         }
     }
 

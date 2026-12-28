@@ -242,6 +242,7 @@ class CampusRepository(
         schedule: TermSchedule,
         nowMs: Long = clockMs(),
     ): ScheduleSyncResult = db.withTransaction {
+        val existingProfile = dao.getProfile()
         val previous = dao.getAllCourses()
         val preserved = previous.filter { it.source != CourseSource.IMPORTED }
         val combined = schedule.courses + preserved.map { it.toCourseItem() }
@@ -249,7 +250,12 @@ class CampusRepository(
 
         dao.replaceImportedCoursesKeepingManualAndLab(deduped.map { it.toEntity() })
 
-        val notices = if (previous.any { it.source == CourseSource.IMPORTED }) {
+        val shouldDiff = existingProfile != null &&
+            existingProfile.termCode.isNotBlank() &&
+            existingProfile.termCode == schedule.termCode &&
+            schedule.termStartDate.isNotBlank() &&
+            previous.any { it.source == CourseSource.IMPORTED }
+        val notices = if (shouldDiff) {
             bridge.diffCourseChanges(
                 previous = previous.map { it.toCourseItem() },
                 current = deduped,
@@ -263,7 +269,7 @@ class CampusRepository(
             dao.insertNotifications(notices)
         }
 
-        dao.getProfile()?.let { existing ->
+        existingProfile?.let { existing ->
             dao.upsertProfile(
                 existing.copy(
                     termCode = schedule.termCode,
@@ -320,8 +326,12 @@ class CampusRepository(
         dao.saveManualCourseSlots(previousName, slots)
     }
 
-    suspend fun deleteCourseByName(name: String) {
-        dao.deleteCoursesByName(name)
+    suspend fun deleteCourseByName(name: String, source: String? = null) {
+        if (source == null) {
+            dao.deleteCoursesByName(name)
+        } else {
+            dao.deleteCoursesByNameAndSource(name, source)
+        }
     }
 
     suspend fun setCourseColorOverride(courseName: String, colorHex: String?) = db.withTransaction {
@@ -411,18 +421,18 @@ class CampusRepository(
         missingMessage: String,
         crossinline block: suspend (username: ByteArray, password: ByteArray) -> T,
     ): T = sessionLock.withSessionKek { kek ->
-        val user = vault.loadSecret(userSlot, kek)
-        val pass = vault.loadSecret(passSlot, kek)
-        if (user == null || pass == null) {
-            user?.let { Arrays.fill(it, 0.toByte()) }
-            pass?.let { Arrays.fill(it, 0.toByte()) }
-            error(missingMessage)
-        }
+        var user: ByteArray? = null
+        var pass: ByteArray? = null
         try {
+            user = vault.loadSecret(userSlot, kek)
+            pass = vault.loadSecret(passSlot, kek)
+            if (user == null || pass == null) {
+                error(missingMessage)
+            }
             block(user, pass)
         } finally {
-            Arrays.fill(user, 0.toByte())
-            Arrays.fill(pass, 0.toByte())
+            user?.let { Arrays.fill(it, 0.toByte()) }
+            pass?.let { Arrays.fill(it, 0.toByte()) }
         }
     }
 }

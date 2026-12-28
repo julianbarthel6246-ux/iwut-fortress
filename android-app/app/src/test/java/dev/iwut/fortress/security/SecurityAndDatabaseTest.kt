@@ -347,6 +347,110 @@ class SecurityAndDatabaseTest {
         assertEquals(1, dao.getAllNotifications().size)
     }
 
+    @Test
+    fun test_repository_cross_semester_sync_emits_zero_course_change_notices() = runTest {
+        val db = Room.inMemoryDatabaseBuilder(context, EncryptedDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        inMemoryDb = db
+        val dao = db.campusDao()
+
+        val fakeBridge = FakeCampusBridge().apply {
+            nextNotices = listOf(
+                CourseChangeNotice(
+                    id = "should-not-emit",
+                    courseName = "高等数学",
+                    summary = "不应触发的跨学期异动",
+                    detailJson = "[]",
+                    createdAtMs = 1_700_000_000_000L,
+                ),
+            )
+        }
+        val lockManager = SessionLockManager(vault = vault, scope = this)
+        val repo = CampusRepository(
+            db = db,
+            vault = vault,
+            sessionLock = lockManager,
+            bridge = fakeBridge,
+            clockMs = { 1_700_000_000_000L },
+        )
+        repo.ensureDefaults()
+
+        dao.upsertProfile(
+            UserProfileEntity(
+                studentId = "20230001",
+                name = "测试同学",
+                cardId = "10001",
+                college = "计算机学院",
+                eduLevel = "本科",
+                academicSystem = "BACHELOR",
+                termCode = "2025-2026-2",
+                termStartDate = "2026-03-02",
+                lastSyncedAt = 100L,
+            ),
+        )
+        dao.insertCourses(
+            listOf(
+                CourseEntity(
+                    name = "高等数学",
+                    room = "鉴主101",
+                    teacher = "张老师",
+                    dayOfWeek = 1,
+                    sectionStart = 1,
+                    sectionEnd = 2,
+                    weekStart = 1,
+                    weekEnd = 16,
+                    timeMode = "sections",
+                    source = CourseSource.IMPORTED,
+                ),
+            ),
+        )
+
+        val nextTermSchedule = TermSchedule(
+            studentId = "20230001",
+            termCode = "2026-2027-1",
+            termStartDate = "2026-09-07",
+            courses = listOf(
+                CourseItem(
+                    name = "数据结构",
+                    room = "南湖301",
+                    teacher = "李老师",
+                    dayOfWeek = 2u,
+                    sectionStart = 3u,
+                    sectionEnd = 4u,
+                    weekStart = 1u,
+                    weekEnd = 16u,
+                    startTime = null,
+                    endTime = null,
+                    timeMode = "sections",
+                    note = null,
+                    seat = null,
+                    source = CourseSource.IMPORTED,
+                ),
+            ),
+        )
+
+        val result = repo.applyImportedSchedule(nextTermSchedule)
+        assertEquals(1, result.courseCount)
+        assertTrue("Cross-semester sync must emit 0 change notices", result.changeNotices.isEmpty())
+        assertTrue(dao.getAllNotifications().isEmpty())
+        assertEquals("2026-2027-1", dao.getProfile()?.termCode)
+        assertEquals("2026-09-07", dao.getProfile()?.termStartDate)
+
+        // Same termCode with blank termStartDate must also emit 0 notices
+        val blankStartSchedule = nextTermSchedule.copy(termStartDate = "")
+        val blankStartResult = repo.applyImportedSchedule(blankStartSchedule)
+        assertTrue(blankStartResult.changeNotices.isEmpty())
+        assertTrue(dao.getAllNotifications().isEmpty())
+
+        // Same termCode with non-blank termStartDate resumes diffing
+        val sameTermSchedule = nextTermSchedule.copy(termStartDate = "2026-09-07")
+        dao.upsertProfile(dao.getProfile()!!.copy(termStartDate = "2026-09-07"))
+        val sameTermResult = repo.applyImportedSchedule(sameTermSchedule)
+        assertEquals(1, sameTermResult.changeNotices.size)
+        assertEquals(1, dao.getAllNotifications().size)
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun test_session_lock_manager_doze_elapsed_clock_wipes_on_foreground() = runTest {

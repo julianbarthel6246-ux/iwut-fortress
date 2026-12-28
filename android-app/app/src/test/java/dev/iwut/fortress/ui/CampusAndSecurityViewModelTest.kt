@@ -20,8 +20,10 @@ import dev.iwut.fortress.security.SessionLockManager
 import dev.iwut.fortress.security.StrongBoxVault
 import dev.iwut.fortress.ui.campus.CampusViewModel
 import dev.iwut.fortress.ui.campus.OfficialPortals
+import dev.iwut.fortress.ui.campus.parseDetailLines
 import dev.iwut.fortress.ui.security.SecurityViewModel
 import dev.iwut.fortress.ui.tools.ToolsViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -242,6 +244,8 @@ class CampusAndSecurityViewModelTest {
         )
         val wallpaperDir = File(context.filesDir, PanicWipeManager.WALLPAPERS_DIR).apply { mkdirs() }
         val wallpaperFile = File(wallpaperDir, "bg.img").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val sharedQrDir = File(context.cacheDir, PanicWipeManager.SHARED_QR_DIR).apply { mkdirs() }
+        val sharedQrFile = File(sharedQrDir, "course_share.png").apply { writeBytes(byteArrayOf(4, 5, 6)) }
 
         vault.saveSecret(StrongBoxVault.SLOT_CAS_USER, "20230001".toByteArray(Charsets.UTF_8))
         vault.saveSecret(StrongBoxVault.SLOT_CAS_PASS, "cas-pass".toByteArray(Charsets.UTF_8))
@@ -284,6 +288,8 @@ class CampusAndSecurityViewModelTest {
         assertTrue(wipeCallbackCalled)
         assertTrue(bridge.clearSessionCalled)
         assertFalse(wallpaperFile.exists())
+        assertFalse(sharedQrFile.exists())
+        assertFalse(sharedQrDir.exists())
         assertFalse(vault.hasSecret(StrongBoxVault.SLOT_CAS_USER))
         assertFalse(vault.hasSecret(StrongBoxVault.SLOT_CAS_PASS))
         assertFalse(vault.hasSecret(StrongBoxVault.SLOT_LAB_USER))
@@ -418,6 +424,105 @@ class CampusAndSecurityViewModelTest {
             db.campusDao().getSettings()!!.copy(syncedCalendarIdsJson = "[99]"),
         )
         awaitUntil { viewModel.uiState.value.selectedCalendarIds == setOf(99L) }
+    }
+
+    @Test
+    fun test_panic_wipe_resets_locked_biometric_state_and_rethrows_cancellation() = runTest {
+        val sessionKek = vault.enableBiometricLock()
+        val sessionLock = SessionLockManager(vault = vault, scope = this)
+        sessionLock.unlock(sessionKek)
+        assertTrue(vault.isBiometricLockEnabled())
+
+        val sharedQrDir = File(context.cacheDir, PanicWipeManager.SHARED_QR_DIR).apply { mkdirs() }
+        val qrFile = File(sharedQrDir, "course_share.png").apply { writeBytes(byteArrayOf(9, 9)) }
+
+        val manager = PanicWipeManager(
+            context = context,
+            vault = vault,
+            sessionLock = sessionLock,
+        )
+        manager.executeFullWipe()
+
+        assertFalse(qrFile.exists())
+        assertFalse(vault.isBiometricLockEnabled())
+        assertEquals(LockState.Unlocked, sessionLock.lockState.value)
+
+        var threwCancellation = false
+        val cancellingManager = PanicWipeManager(
+            context = context,
+            vault = vault,
+            sessionLock = sessionLock,
+            clearRustSession = { throw CancellationException("cancelled") },
+        )
+        try {
+            cancellingManager.executeFullWipe()
+        } catch (_: CancellationException) {
+            threwCancellation = true
+        }
+        assertTrue("CancellationException must propagate from PanicWipeManager", threwCancellation)
+    }
+
+    @Test
+    fun test_parse_detail_lines_parses_rust_json_array_schema() {
+        val rustDetailJson = """
+            [
+              {
+                "previous": {
+                  "day": 2,
+                  "sectionStart": 1,
+                  "sectionEnd": 2,
+                  "room": "南湖博学北楼201",
+                  "teacher": "张老师"
+                },
+                "current": {
+                  "day": 2,
+                  "sectionStart": 1,
+                  "sectionEnd": 2,
+                  "room": "鉴湖主楼305",
+                  "teacher": "张老师"
+                },
+                "previousWeeks": [3, 4, 5],
+                "currentWeeks": [3, 4, 5]
+              },
+              {
+                "previous": {
+                  "day": 4,
+                  "sectionStart": 8,
+                  "sectionEnd": 9,
+                  "startTime": "14:00",
+                  "endTime": "15:35",
+                  "room": "西教201",
+                  "teacher": "王老师"
+                },
+                "current": null,
+                "previousWeeks": [1, 3, 4, 6],
+                "currentWeeks": []
+              },
+              {
+                "previous": null,
+                "current": {
+                  "day": 5,
+                  "sectionStart": 3,
+                  "sectionEnd": 3,
+                  "room": "",
+                  "teacher": ""
+                },
+                "previousWeeks": [],
+                "currentWeeks": [8]
+              }
+            ]
+        """.trimIndent()
+
+        val lines = parseDetailLines(rustDetailJson)
+        assertEquals(4, lines.size)
+        assertEquals("• 原：第3-5周 周二 第1-2节 南湖博学北楼201（张老师）", lines[0])
+        assertEquals("• 新：第3-5周 周二 第1-2节 鉴湖主楼305（张老师）", lines[1])
+        assertEquals("• 取消：第1、3-4、6周 周四 14:00-15:35 西教201（王老师）", lines[2])
+        assertEquals("• 新增：第8周 周五 第3节 教室待定", lines[3])
+
+        assertTrue(parseDetailLines("").isEmpty())
+        assertTrue(parseDetailLines("[]").isEmpty())
+        assertTrue(parseDetailLines("{not-an-array}").isEmpty())
     }
 
     private fun awaitUntil(timeoutMs: Long = 5_000L, predicate: () -> Boolean) {

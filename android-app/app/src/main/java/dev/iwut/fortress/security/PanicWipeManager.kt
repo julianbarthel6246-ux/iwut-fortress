@@ -2,6 +2,7 @@ package dev.iwut.fortress.security
 
 import android.content.Context
 import dev.iwut.fortress.data.EncryptedDatabase
+import kotlinx.coroutines.CancellationException
 import java.io.File
 
 class PanicWipeManager(
@@ -18,13 +19,13 @@ class PanicWipeManager(
         onCancelSystemIntegrations: suspend () -> Unit = defaultCancelSystemIntegrations,
     ) {
         // 1. Clear Rust in-memory session, then lock & zero Session KEK
-        runCatching { clearRustSession() }
+        runCatchingSuspend { clearRustSession() }
         sessionLock.lockNow()
 
         // 2. Cancel alarms, notifications, WorkManager jobs, and DND rules
-        runCatching { onCancelSystemIntegrations() }
+        runCatchingSuspend { onCancelSystemIntegrations() }
 
-        // 3. Close Room singleton and remove SQLCipher DB files + local wallpapers
+        // 3. Close Room singleton and remove SQLCipher DB files, local wallpapers, and shared QR cache
         EncryptedDatabase.closeAndResetInstance()
         listOf(
             EncryptedDatabase.DATABASE_NAME,
@@ -38,15 +39,31 @@ class PanicWipeManager(
         if (wallpaperDir.exists()) {
             runCatching { wallpaperDir.deleteRecursively() }
         }
+        val sharedQrDir = File(appContext.cacheDir, SHARED_QR_DIR)
+        if (sharedQrDir.exists()) {
+            runCatching { sharedQrDir.deleteRecursively() }
+        }
 
-        // 4. Destroy KeyStore keys and synchronously wipe SharedPreferences
+        // 4. Destroy KeyStore keys and synchronously wipe SharedPreferences, then sync lock state
         vault.wipeAllKeysAndPrefs()
+        sessionLock.refreshStateAfterDisableOrReset()
 
         // 5. Reset Glance widgets after DB & keys are gone so they render empty without recreating DB
-        runCatching { defaultResetWidgetsAfterWipe() }
+        runCatchingSuspend { defaultResetWidgetsAfterWipe() }
+    }
+
+    private suspend fun runCatchingSuspend(block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Best-effort cleanup step during panic wipe
+        }
     }
 
     companion object {
         const val WALLPAPERS_DIR = "wallpapers"
+        const val SHARED_QR_DIR = "shared_qr"
     }
 }

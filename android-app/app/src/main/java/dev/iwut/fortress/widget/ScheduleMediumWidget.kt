@@ -26,6 +26,9 @@ import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import dev.iwut.fortress.ui.MainActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /**
  * Wide 4×2 Glance widget showing week/date/day-of-week header, up to 2 upcoming classes,
@@ -173,6 +176,14 @@ class ScheduleMediumWidgetReceiver : GlanceAppWidgetReceiver() {
 
     override fun onEnabled(context: Context) {
         super.onEnabled(context)
-        WidgetAlarmReceiver.refreshAllAndSchedule(context)
+        val appContext = context.applicationContext
+        val pendingResult = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                WidgetAlarmReceiver.updateWidgetsAndSchedule(appContext)
+            } finally {
+                pendingResult.finish()
+            }
+        }
     }
 }

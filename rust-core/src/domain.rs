@@ -117,10 +117,14 @@ fn evaluate_grade(grade: &GradeItem) -> Option<EvaluatedGrade<'_>> {
         },
     };
 
-    let effective_gp = grade
-        .grade_point
-        .filter(|jd| jd.is_finite() && *jd >= 0.0)
-        .or(derived_gp);
+    let effective_gp = if passed_non_gpa {
+        None
+    } else {
+        grade
+            .grade_point
+            .filter(|jd| jd.is_finite() && *jd >= 0.0)
+            .or(derived_gp)
+    };
 
     let earned_credit = if passed_non_gpa {
         true
@@ -141,6 +145,10 @@ fn evaluate_grade(grade: &GradeItem) -> Option<EvaluatedGrade<'_>> {
 }
 
 fn is_better_attempt(candidate: &EvaluatedGrade<'_>, existing: &EvaluatedGrade<'_>) -> bool {
+    if candidate.earned_credit != existing.earned_credit {
+        return candidate.earned_credit;
+    }
+
     match (candidate.effective_gp, existing.effective_gp) {
         (Some(a), Some(b)) => {
             let ord = a.total_cmp(&b);
@@ -944,5 +952,43 @@ mod tests {
 
         assert!(find("取消课").summary.contains("取消"));
         assert!(find("新增课").summary.contains("新增"));
+    }
+
+    #[test]
+    fn test_pass_fail_grades_with_explicit_zero_jd_do_not_corrupt_gpa_or_retakes() {
+        let grades = vec![
+            // Pass/fail with explicit JD: 0.0 must stay excluded from GPA denominator & weighted average
+            make_grade("1", "2025-2026-1", "体育", "PE101", "合格", "1", Some(0.0)),
+            make_grade("2", "2025-2026-1", "安全教育", "SEC101", "通过", "0.5", Some(0.0)),
+            make_grade("3", "2025-2026-1", "英语免修", "ENG101", "免修", "2", Some(0.0)),
+            // Valid GPA course: 4 cr * 4.0 = 16.0
+            make_grade("4", "2025-2026-1", "数据结构", "CS101", "90", "4", Some(4.0)),
+            // Failing attempt (Some(0.0)) followed by 合格 (Some(0.0)) -> 合格 MUST win
+            make_grade("5", "2025-2026-1", "劳动教育", "LAB101", "不及格", "1", Some(0.0)),
+            make_grade("6", "2025-2026-2", "劳动教育", "LAB101", "合格", "1", Some(0.0)),
+            // Reverse order: 合格 (Some(0.0)) followed by failing (Some(0.0)) -> 合格 MUST still win
+            make_grade("7", "2025-2026-1", "形势政策", "POL101", "合格", "1", Some(0.0)),
+            make_grade("8", "2025-2026-2", "形势政策", "POL101", "不及格", "1", Some(0.0)),
+        ];
+
+        let summary = compute_grade_summary(&grades);
+        assert_eq!(summary.course_count, 6);
+        assert_eq!(summary.gpa_credits, 4.0);
+        assert_eq!(summary.total_credits, 9.5); // 1 + 0.5 + 2 + 4 + 1 + 1
+        assert!((summary.overall_gpa - 4.0).abs() < 1e-4, "gpa={}", summary.overall_gpa);
+        assert!(
+            (summary.weighted_average - 90.0).abs() < 1e-4,
+            "avg={}",
+            summary.weighted_average
+        );
+
+        // Term 2025-2026-1 still counts LAB101 fail in that term's GPA, but excludes PE/SEC/ENG/POL pass/fail
+        let term1 = summary
+            .terms
+            .iter()
+            .find(|t| t.term == "2025-2026-1")
+            .expect("term1");
+        assert_eq!(term1.total_credits, 8.5); // 1 + 0.5 + 2 + 4 + 1
+        assert!((term1.gpa - (16.0 / 5.0)).abs() < 1e-4, "term1.gpa={}", term1.gpa);
     }
 }

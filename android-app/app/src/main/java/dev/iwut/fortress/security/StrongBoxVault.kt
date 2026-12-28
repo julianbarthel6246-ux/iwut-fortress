@@ -448,9 +448,12 @@ class StrongBoxVault internal constructor(
     }
 
     fun wipeAllKeysAndPrefs() = synchronized(lock) {
-        commitOrThrow(prefs.edit().clear())
-        runCatching { keyProvider.deleteKey(BG_KEY_ALIAS) }
-        runCatching { keyProvider.deleteKey(BIO_KEY_ALIAS) }
+        try {
+            commitOrThrow(prefs.edit().clear())
+        } finally {
+            runCatching { keyProvider.deleteKey(BG_KEY_ALIAS) }
+            runCatching { keyProvider.deleteKey(BIO_KEY_ALIAS) }
+        }
     }
 
     private fun ensureTier1KeyLocked() {

@@ -110,17 +110,21 @@ fun CourseDetailBottomSheet(
     selectedPalette: PaletteEntity?,
     onDismiss: () -> Unit,
     onEditCourse: (courseName: String, slots: List<CourseEntity>) -> Unit,
-    onDeleteCourse: (courseName: String) -> Unit,
+    onDeleteCourse: (courseName: String, source: String) -> Unit,
     onColorOverride: (courseName: String, colorHex: String?) -> Unit,
     onShareCourse: (courseName: String, teacher: String, slots: List<CourseEntity>) -> Unit,
 ) {
     var selectedIdx by remember(cluster) { mutableIntStateOf(0) }
-    var confirmDeleteName by remember { mutableStateOf<String?>(null) }
+    var confirmDeleteTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     val safeIndex = selectedIdx.coerceIn(0, cluster.courses.lastIndex)
     val activeCourse = cluster.courses[safeIndex]
-    val matchingSlots = remember(activeCourse.name, allCourses) {
-        allCourses.filter { it.name == activeCourse.name }
+    val isManual = activeCourse.source == CourseSource.MANUAL
+    val matchingSlots = remember(activeCourse.name, activeCourse.source, allCourses) {
+        allCourses.filter { it.name == activeCourse.name && it.source == activeCourse.source }
+    }
+    val editableManualSlots = remember(activeCourse.name, allCourses) {
+        allCourses.filter { it.name == activeCourse.name && it.source == CourseSource.MANUAL }
     }
     val currentOverride = remember(selectedPalette, activeCourse.name) {
         selectedPalette?.let { parsePaletteOverridesJson(it.overridesJson)[activeCourse.name] }
@@ -242,45 +246,52 @@ fun CourseDetailBottomSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedButton(
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        onDismiss()
-                        onEditCourse(activeCourse.name, matchingSlots)
-                    },
-                ) {
-                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("编辑")
+                if (isManual) {
+                    OutlinedButton(
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            onDismiss()
+                            onEditCourse(activeCourse.name, editableManualSlots)
+                        },
+                    ) {
+                        Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("编辑")
+                    }
                 }
                 OutlinedButton(
                     modifier = Modifier.weight(1f),
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = MaterialTheme.colorScheme.error,
                     ),
-                    onClick = { confirmDeleteName = activeCourse.name },
+                    onClick = { confirmDeleteTarget = activeCourse.name to activeCourse.source },
                 ) {
                     Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("删除")
+                    Text(if (isManual) "删除" else "移除本地记录")
                 }
             }
         }
     }
 
-    confirmDeleteName?.let { targetName ->
+    confirmDeleteTarget?.let { (targetName, targetSource) ->
+        val deleteMessage = when (targetSource) {
+            CourseSource.MANUAL -> "将移除《$targetName》的手动时段记录，是否继续？"
+            CourseSource.LAB -> "将移除《$targetName》的实验教学本地时段记录（下次同步会重新导入），是否继续？"
+            else -> "将移除《$targetName》的教务课表本地时段记录（下次同步会重新导入），是否继续？"
+        }
         AlertDialog(
-            onDismissRequest = { confirmDeleteName = null },
+            onDismissRequest = { confirmDeleteTarget = null },
             title = { Text("确认删除课程") },
-            text = { Text("将移除《$targetName》的所有时段记录，是否继续？") },
+            text = { Text(deleteMessage) },
             confirmButton = {
                 Button(
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
                     ),
                     onClick = {
-                        confirmDeleteName = null
-                        onDeleteCourse(targetName)
+                        confirmDeleteTarget = null
+                        onDeleteCourse(targetName, targetSource)
                         onDismiss()
                     },
                 ) {
@@ -288,7 +299,7 @@ fun CourseDetailBottomSheet(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { confirmDeleteName = null }) {
+                TextButton(onClick = { confirmDeleteTarget = null }) {
                     Text("取消")
                 }
             },

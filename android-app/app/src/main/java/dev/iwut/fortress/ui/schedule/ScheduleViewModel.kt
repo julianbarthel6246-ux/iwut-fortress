@@ -557,10 +557,10 @@ class ScheduleViewModel(
         }
     }
 
-    fun deleteCourseByName(name: String) {
+    fun deleteCourseByName(name: String, source: String? = null) {
         viewModelScope.launch {
             runCatching {
-                repository.deleteCourseByName(name)
+                repository.deleteCourseByName(name, source)
                 notifyMutated()
             }.onFailure { err ->
                 _uiState.update { it.copy(activeError = formatFriendlyError(err)) }

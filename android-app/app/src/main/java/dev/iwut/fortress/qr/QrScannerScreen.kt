@@ -252,12 +252,12 @@ private fun readClipboardText(context: Context): String? {
     return clip.getItemAt(0).coerceToText(context)?.toString()
 }
 
-private fun decodeFromUri(context: Context, uri: Uri): String? {
+private fun decodeFromUri(context: Context, uri: Uri): String? = runCatching {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     context.contentResolver.openInputStream(uri)?.use { stream ->
         BitmapFactory.decodeStream(stream, null, bounds)
-    } ?: return null
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    } ?: return@runCatching null
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
 
     var sampleSize = 1
     while (bounds.outWidth / sampleSize > MAX_DECODE_DIM || bounds.outHeight / sampleSize > MAX_DECODE_DIM) {
@@ -269,12 +269,12 @@ private fun decodeFromUri(context: Context, uri: Uri): String? {
     }
     val bitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
         BitmapFactory.decodeStream(stream, null, opts)
-    } ?: return null
-    return try {
+    } ?: return@runCatching null
+    try {
         QrCodec.decodeQrFromBitmap(bitmap)
     } finally {
         bitmap.recycle()
     }
-}
+}.getOrNull()
 
 private const val MAX_DECODE_DIM = 2048

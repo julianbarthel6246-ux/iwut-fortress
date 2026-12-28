@@ -169,7 +169,7 @@ class WlanAuthenticator(context: Context) {
         nasId: String,
         switchIp: String,
     ): ByteArray {
-        val out = ByteArrayOutputStream(usernameBytes.size + passwordBytes.size + 128)
+        val out = WipeableByteArrayOutputStream(usernameBytes.size + passwordBytes.size + 128)
         fun appendField(name: String, rawValue: ByteArray, first: Boolean = false) {
             if (!first) out.write('&'.code)
             out.write(name.toByteArray(Charsets.US_ASCII))
@@ -192,7 +192,14 @@ class WlanAuthenticator(context: Context) {
         } finally {
             Arrays.fill(nasBytes, 0.toByte())
             Arrays.fill(switchBytes, 0.toByte())
-            out.reset()
+            out.wipe()
+        }
+    }
+
+    private class WipeableByteArrayOutputStream(size: Int) : ByteArrayOutputStream(size) {
+        fun wipe() {
+            Arrays.fill(buf, 0.toByte())
+            count = 0
         }
     }
 

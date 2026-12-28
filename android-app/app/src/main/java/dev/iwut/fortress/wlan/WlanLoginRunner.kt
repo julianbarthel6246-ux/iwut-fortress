@@ -15,6 +15,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Arrays
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 enum class WlanRunState(val subtitle: String, val isActive: Boolean, val toastText: String?) {
     Idle("点击连接校园网", isActive = false, toastText = null),
@@ -30,6 +31,8 @@ enum class WlanRunState(val subtitle: String, val isActive: Boolean, val toastTe
 object WlanLoginRunner {
     private val runnerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val inFlight = AtomicBoolean(false)
+    private val resetLock = Any()
+    private val runGeneration = AtomicLong(0L)
     private var resetJob: Job? = null
 
     private val _state = MutableStateFlow(WlanRunState.Idle)
@@ -54,7 +57,11 @@ object WlanLoginRunner {
         if (!inFlight.compareAndSet(false, true)) {
             return WlanResult(WlanStatus.NETWORK_ERROR, "正在认证中")
         }
-        resetJob?.cancel()
+        val generation = synchronized(resetLock) {
+            resetJob?.cancel()
+            resetJob = null
+            runGeneration.incrementAndGet()
+        }
         _state.value = WlanRunState.Connecting
 
         val appContext = context.applicationContext
@@ -85,11 +92,18 @@ object WlanLoginRunner {
             _state.value = WlanRunState.NetworkError
             WlanResult(WlanStatus.NETWORK_ERROR, e.message)
         } finally {
-            inFlight.set(false)
-            resetJob = runnerScope.launch {
-                delay(RESET_DELAY_MS)
-                if (!inFlight.get()) {
-                    _state.value = WlanRunState.Idle
+            synchronized(resetLock) {
+                inFlight.set(false)
+                if (runGeneration.get() == generation) {
+                    resetJob?.cancel()
+                    resetJob = runnerScope.launch {
+                        delay(RESET_DELAY_MS)
+                        synchronized(resetLock) {
+                            if (runGeneration.get() == generation && !inFlight.get()) {
+                                _state.value = WlanRunState.Idle
+                            }
+                        }
+                    }
                 }
             }
         }
