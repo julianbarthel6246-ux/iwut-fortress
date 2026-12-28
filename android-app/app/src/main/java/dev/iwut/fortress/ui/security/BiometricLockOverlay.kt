@@ -1,5 +1,6 @@
 package dev.iwut.fortress.ui.security
 
+import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +23,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,7 +42,9 @@ import dev.iwut.fortress.security.StrongBoxVault
 import dev.iwut.fortress.security.VaultBiometricInvalidatedException
 import dev.iwut.fortress.security.VaultDecryptionException
 import dev.iwut.fortress.ui.components.launchBiometricPrompt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Full-screen Material 3 unlock gate enforcing strict `BIOMETRIC_STRONG` + `CryptoObject`
@@ -59,6 +63,14 @@ fun BiometricLockOverlay(
 
     val scope = rememberCoroutineScope()
     var errorMessage by remember(lockState) { mutableStateOf<String?>(null) }
+    var activePrompt by remember { mutableStateOf<BiometricPrompt?>(null) }
+
+    DisposableEffect(lockState) {
+        onDispose {
+            activePrompt?.cancelAuthentication()
+            activePrompt = null
+        }
+    }
 
     fun launchStrongBiometricPrompt() {
         val cipher = try {
@@ -76,13 +88,15 @@ fun BiometricLockOverlay(
             return
         }
 
-        launchBiometricPrompt(
+        activePrompt?.cancelAuthentication()
+        activePrompt = launchBiometricPrompt(
             activity = activity,
             cipher = cipher,
             title = "解锁 iWUT Fortress",
             subtitle = "仅支持强生物识别（BIOMETRIC_STRONG）",
             missingCipherMessage = "未获得硬件授权的解密凭据",
             onAuthenticated = { authedCipher ->
+                activePrompt = null
                 try {
                     val kek = vault.unlockSessionKek(authedCipher)
                     errorMessage = null
@@ -191,9 +205,13 @@ fun BiometricLockOverlay(
                         Spacer(modifier = Modifier.height(4.dp))
                         Button(
                             onClick = {
-                                vault.resetInvalidatedTier2Lock()
-                                sessionLock.refreshStateAfterDisableOrReset()
-                                onTier2Reset()
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        vault.resetInvalidatedTier2Lock()
+                                    }
+                                    sessionLock.refreshStateAfterDisableOrReset()
+                                    onTier2Reset()
+                                }
                             },
                             modifier = Modifier.fillMaxWidth(),
                             colors = ButtonDefaults.buttonColors(

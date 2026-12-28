@@ -21,6 +21,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import dev.iwut.fortress.ui.components.decodeSampledBitmap
+import dev.iwut.fortress.ui.tools.parseCustomPaletteColorTokens
+import dev.iwut.fortress.wlan.WlanAuthenticator
 import java.io.File
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -319,5 +321,58 @@ class SystemIntegrationsTest {
         assertTrue(mainRan)
         assertTrue(sessionLockAttached)
         assertTrue(workerScheduled)
+    }
+
+    @Test
+    fun test_custom_palette_color_tokenizer_handles_rgba_and_expands_short_hex() {
+        val input = "  rgba(91, 155, 213, 0.75), #abc ， #3B82F6\nrgb(10, 20, 30) #1234 invalid #A1B2C3DD "
+        val tokens = parseCustomPaletteColorTokens(input)
+
+        assertEquals(
+            listOf(
+                "rgba(91, 155, 213, 0.75)",
+                "#aabbcc",
+                "#3B82F6",
+                "rgb(10, 20, 30)",
+                "#A1B2C3DD",
+            ),
+            tokens,
+        )
+    }
+
+    @Test
+    fun test_wlan_probe_classifier_distinguishes_204_whut_redirect_and_non_whut_errors() {
+        // 204 No Content -> genuinely online
+        assertEquals(
+            WlanAuthenticator.ProbeOutcome.AlreadyOnline,
+            WlanAuthenticator.classifyProbeResponse(204, null),
+        )
+
+        // 302 redirect to WHUT campus gateway with nasId + switchip -> Portal
+        val portal = WlanAuthenticator.classifyProbeResponse(
+            302,
+            "http://172.30.21.100/portal?nasId=whut_nas_1&switchip=10.1.2.3",
+        )
+        assertEquals(
+            WlanAuthenticator.ProbeOutcome.Portal("whut_nas_1", "10.1.2.3"),
+            portal,
+        )
+
+        // 302 redirect to non-WHUT captive portal -> Error (not AlreadyOnline!)
+        val foreignRedirect = WlanAuthenticator.classifyProbeResponse(
+            302,
+            "http://captive.hotel.example/login?nasId=fake",
+        )
+        assertTrue(
+            "Non-WHUT redirect must be classified as Error, got $foreignRedirect",
+            foreignRedirect is WlanAuthenticator.ProbeOutcome.Error,
+        )
+
+        // HTTP 200 or 500 without 204 -> Error (not AlreadyOnline!)
+        assertTrue(WlanAuthenticator.classifyProbeResponse(200, null) is WlanAuthenticator.ProbeOutcome.Error)
+        assertTrue(WlanAuthenticator.classifyProbeResponse(500, null) is WlanAuthenticator.ProbeOutcome.Error)
+
+        // Section 7 startMin invariant (13:15 == 795 min)
+        assertEquals(795, CampusTime.sectionTime(7)?.startMin)
     }
 }

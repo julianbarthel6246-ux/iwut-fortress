@@ -1,7 +1,6 @@
 package dev.iwut.fortress.ui
 
 import android.graphics.Bitmap
-import androidx.core.net.toUri
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -23,11 +22,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -38,7 +33,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -51,7 +45,6 @@ import dev.iwut.fortress.data.CourseEntity
 import dev.iwut.fortress.data.CourseSource
 import dev.iwut.fortress.data.PaletteEntity
 import dev.iwut.fortress.notification.CampusTime
-import dev.iwut.fortress.ui.components.decodeSampledBitmap
 import dev.iwut.fortress.ui.schedule.CourseSlotCluster
 import dev.iwut.fortress.ui.schedule.ResolvedPalette
 import dev.iwut.fortress.ui.schedule.buildWeekHeaders
@@ -60,8 +53,6 @@ import dev.iwut.fortress.ui.schedule.currentTimeRowPosition
 import dev.iwut.fortress.ui.schedule.groupOverlappingCourses
 import dev.iwut.fortress.ui.schedule.resolveCourseColor
 import dev.iwut.fortress.ui.schedule.visibleSections
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 private val TIME_AXIS_WIDTH = 44.dp
@@ -75,10 +66,10 @@ fun ScheduleGrid(
     termStartDate: String = "",
     selectedPalette: PaletteEntity? = null,
     settings: AppSettingsEntity = AppSettingsEntity(),
+    wallpaperBitmap: Bitmap? = null,
     nowMs: Long = System.currentTimeMillis(),
     onClusterClick: (CourseSlotCluster) -> Unit = {},
 ) {
-    val context = LocalContext.current
     val density = LocalDensity.current
     val activeInWeek = remember(courses, currentWeek) {
         courses.filter {
@@ -103,18 +94,6 @@ fun ScheduleGrid(
     val todayDayIndex = remember(headers) { headers.indexOfFirst { it.isToday } }
     val currentTimeRow = remember(sections, nowMs, todayDayIndex) {
         if (todayDayIndex >= 0) currentTimeRowPosition(sections, nowMs) else null
-    }
-
-    var wallpaperBitmap by remember(settings.wallpaperUri) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(settings.wallpaperUri) {
-        val uriString = settings.wallpaperUri
-        wallpaperBitmap = if (uriString.isNullOrBlank()) {
-            null
-        } else {
-            withContext(Dispatchers.IO) {
-                decodeSampledBitmap(context, uriString.toUri(), MAX_WALLPAPER_DIM)
-            }
-        }
     }
 
     val gridLineColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
@@ -458,5 +437,3 @@ private fun CourseClusterCard(
         }
     }
 }
-
-private const val MAX_WALLPAPER_DIM = 1440

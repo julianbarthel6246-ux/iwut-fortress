@@ -432,6 +432,7 @@ private data class ManualSlotDraft(
     val startTime: String = "08:00",
     val endTime: String = "09:35",
     val note: String = "",
+    val seat: Int? = null,
 )
 
 @Composable
@@ -461,6 +462,7 @@ fun ManualCourseEditorDialog(
                         startTime = c.startTime ?: "08:00",
                         endTime = c.endTime ?: "09:35",
                         note = c.note.orEmpty(),
+                        seat = c.seat,
                     )
                 }
             } else {
@@ -718,6 +720,7 @@ fun ManualCourseEditorDialog(
                                 endTime = d.endTime.trim(),
                                 timeMode = "time",
                                 note = d.note.trim().ifEmpty { null },
+                                seat = d.seat,
                                 source = CourseSource.MANUAL,
                             )
                         } else {
@@ -738,6 +741,7 @@ fun ManualCourseEditorDialog(
                                 weekEnd = wEnd,
                                 timeMode = "sections",
                                 note = d.note.trim().ifEmpty { null },
+                                seat = d.seat,
                                 source = CourseSource.MANUAL,
                             )
                         }

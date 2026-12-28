@@ -91,7 +91,7 @@ sealed interface SyncState {
         val errorMessage: String? = null,
     ) : SyncState
     data class Error(val message: String) : SyncState
-    data class Success(val message: String) : SyncState
+    data class Success(val message: String, val closeSheet: Boolean = false) : SyncState
 }
 
 data class ScheduleUiState(
@@ -174,6 +174,16 @@ class ScheduleViewModel(
                 }
             }
         }
+        viewModelScope.launch {
+            repository.observeVaultRevision().collect {
+                _uiState.update { state ->
+                    state.copy(
+                        hasCasCredentials = repository.hasCasCredentials(),
+                        hasLabCredentials = repository.hasLabCredentials(),
+                    )
+                }
+            }
+        }
     }
 
     fun selectWeek(week: Int) {
@@ -210,11 +220,11 @@ class ScheduleViewModel(
             try {
                 val credentialsUpdated = userCopy != null && passCopy != null
                 if (credentialsUpdated) {
-                    _uiState.update { it.copy(syncState = SyncState.Loading("正在加密保存账号凭据…")) }
-                    repository.saveCasCredentials(userCopy, passCopy)
+                    currentAction = PendingSyncAction.BIND_PROFILE
+                    _uiState.update { it.copy(syncState = SyncState.Loading("正在验证并绑定智慧理工大身份…")) }
+                    repository.verifyAndBindCasCredentials(userCopy, passCopy)
                     _uiState.update { it.copy(hasCasCredentials = repository.hasCasCredentials()) }
-                }
-                if (credentialsUpdated || repository.dao.getProfile() == null) {
+                } else if (repository.dao.getProfile() == null || repository.needsProfileRebind()) {
                     currentAction = PendingSyncAction.BIND_PROFILE
                     _uiState.update { it.copy(syncState = SyncState.Loading("正在绑定智慧理工大身份…")) }
                     repository.bindProfileFromVault()
@@ -445,8 +455,22 @@ class ScheduleViewModel(
                     serviceUrl = current.serviceUrl,
                     account = account,
                 )
+                _uiState.update { it.copy(syncState = SyncState.Loading("正在绑定身份信息…")) }
+                repository.bindProfileFromActiveSession()
+                _uiState.update { it.copy(syncState = SyncState.Loading("正在同步课表…")) }
+                val result = repository.syncScheduleFromActiveSession()
+                if (result.changeNotices.isNotEmpty()) {
+                    onShowChanges(result.changeNotices)
+                }
+                repository.dispatchScheduleMutated(onScheduleMutated)
+                hasInitializedWeek = false
                 _uiState.update {
-                    it.copy(syncState = SyncState.Success("短信认证成功，请返回点击同步课表"))
+                    it.copy(
+                        syncState = SyncState.Success(
+                            message = "短信认证并同步成功，共 ${result.courseCount} 门课程",
+                            closeSheet = true,
+                        ),
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e

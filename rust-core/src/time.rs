@@ -8,7 +8,7 @@ pub const SECTION_TIMES: [(u8, &str, &str, u16, u16); 16] = [
     (4, "10:45", "11:30", 645, 690),
     (5, "11:35", "12:20", 695, 740),
     (6, "12:25", "13:10", 745, 790),
-    (7, "13:15", "13:50", 790, 830),
+    (7, "13:15", "13:50", 795, 830),
     (8, "14:00", "14:45", 840, 885),
     (9, "14:50", "15:35", 890, 935),
     (10, "15:40", "16:25", 940, 985),
@@ -210,8 +210,24 @@ mod tests {
         assert_eq!(parse_hhmm_minutes("12:60"), None);
         assert_eq!(parse_hhmm_minutes("8:5"), None);
 
+        // Every SECTION_TIMES entry's minute bounds must match its HH:MM strings
+        for &(sec, start_str, end_str, start_min, end_min) in &SECTION_TIMES {
+            assert_eq!(
+                parse_hhmm_minutes(start_str),
+                Some(start_min),
+                "section {sec} start mismatch"
+            );
+            assert_eq!(
+                parse_hhmm_minutes(end_str),
+                Some(end_min),
+                "section {sec} end mismatch"
+            );
+            assert!(end_min > start_min, "section {sec} must have end > start");
+        }
+
         // Midday & evening boundary / overlap behavior
         assert_eq!(section_range_from_time_range(745, 790), Some((6, 6)));
+        assert_eq!(section_range_from_time_range(790, 795), None);
         assert_eq!(section_range_from_time_range(795, 830), Some((7, 7)));
         assert_eq!(section_range_from_time_range(780, 855), Some((6, 8)));
         assert_eq!(section_range_from_time_range(1055, 1100), Some((12, 12)));

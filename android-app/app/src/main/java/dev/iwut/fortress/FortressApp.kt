@@ -64,6 +64,7 @@ class FortressApp : Application(), Configuration.Provider {
                 runCatchingCancellable {
                     withContext(Dispatchers.IO) {
                         CalendarSyncManager.clearSynced(this@FortressApp)
+                        CalendarSyncManager.clearPreferencesOnly(this@FortressApp)
                     }
                 }
             },

@@ -176,6 +176,23 @@ class CampusAndSecurityViewModelTest {
         )
         awaitUntil { viewModel.uiState.value.profile?.academicSystem == AcademicSystem.BACHELOR.name }
         assertTrue(viewModel.uiState.value.showGradesEntry)
+
+        // Unknown academic system still shows Grades entry (only MASTER hides it).
+        db.campusDao().upsertProfile(
+            UserProfileEntity(
+                studentId = "20230002",
+                name = "未知学历测试",
+                cardId = "10002",
+                college = "计算机学院",
+                eduLevel = "",
+                academicSystem = AcademicSystem.UNKNOWN.name,
+                termCode = "2025-2026-2",
+                termStartDate = "2026-03-02",
+                lastSyncedAt = 300L,
+            ),
+        )
+        awaitUntil { viewModel.uiState.value.profile?.academicSystem == AcademicSystem.UNKNOWN.name }
+        assertTrue(viewModel.uiState.value.showGradesEntry)
     }
 
     @Test
@@ -336,6 +353,11 @@ class CampusAndSecurityViewModelTest {
 
         assertEquals(listOf(false), bridge.strictPinningCalls)
         assertFalse(db.campusDao().getSettings()!!.strictTlsPinning)
+
+        // Unrelated setting changes with unchanged strictTlsPinning must NOT call setStrictPinning
+        viewModel.setFlagSecureEnabled(false)
+        awaitUntil { !viewModel.uiState.value.settings.flagSecureEnabled }
+        assertEquals(listOf(false), bridge.strictPinningCalls)
     }
 
     @Test
@@ -435,6 +457,8 @@ class CampusAndSecurityViewModelTest {
 
         val sharedQrDir = File(context.cacheDir, PanicWipeManager.SHARED_QR_DIR).apply { mkdirs() }
         val qrFile = File(sharedQrDir, "course_share.png").apply { writeBytes(byteArrayOf(9, 9)) }
+        val calPrefs = context.getSharedPreferences("iwut_fortress_calendar_sync", Context.MODE_PRIVATE)
+        check(calPrefs.edit().putString("local_calendar_ids", "[7]").commit())
 
         val manager = PanicWipeManager(
             context = context,
@@ -444,6 +468,7 @@ class CampusAndSecurityViewModelTest {
         manager.executeFullWipe()
 
         assertFalse(qrFile.exists())
+        assertTrue(calPrefs.all.isEmpty())
         assertFalse(vault.isBiometricLockEnabled())
         assertEquals(LockState.Unlocked, sessionLock.lockState.value)
 

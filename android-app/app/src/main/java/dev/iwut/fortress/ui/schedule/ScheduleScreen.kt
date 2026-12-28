@@ -1,5 +1,6 @@
 package dev.iwut.fortress.ui.schedule
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,14 +36,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import dev.iwut.fortress.data.CourseEntity
 import dev.iwut.fortress.notification.CampusTime
 import dev.iwut.fortress.qr.QrScannerScreen
 import dev.iwut.fortress.ui.ScheduleGrid
+import dev.iwut.fortress.ui.components.decodeSampledBitmap
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -51,6 +57,7 @@ fun ScheduleScreen(
     viewModel: ScheduleViewModel,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val pagerState = rememberPagerState(
         initialPage = (uiState.selectedWeek - 1).coerceIn(0, CampusTime.MAX_WEEK - 1),
         pageCount = { CampusTime.MAX_WEEK },
@@ -62,6 +69,25 @@ fun ScheduleScreen(
     var activeCluster by remember { mutableStateOf<CourseSlotCluster?>(null) }
     var editingCourse by remember { mutableStateOf<Pair<String?, List<CourseEntity>>?>(null) }
     var sharingCourse by remember { mutableStateOf<Triple<String, String, List<CourseEntity>>?>(null) }
+
+    var wallpaperBitmap by remember(uiState.settings.wallpaperUri) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(uiState.settings.wallpaperUri) {
+        val uriString = uiState.settings.wallpaperUri
+        wallpaperBitmap = if (uriString.isNullOrBlank()) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                decodeSampledBitmap(context, uriString.toUri(), MAX_WALLPAPER_DIM)
+            }
+        }
+    }
+
+    LaunchedEffect(uiState.syncState) {
+        val success = uiState.syncState as? SyncState.Success ?: return@LaunchedEffect
+        if (success.closeSheet && showSyncSheet) {
+            showSyncSheet = false
+        }
+    }
 
     val latestSelectedWeek by rememberUpdatedState(uiState.selectedWeek)
 
@@ -137,7 +163,14 @@ fun ScheduleScreen(
                     IconButton(onClick = { editingCourse = null to emptyList() }) {
                         Icon(Icons.Rounded.Add, contentDescription = "添加课程")
                     }
-                    IconButton(onClick = { showSyncSheet = true }) {
+                    IconButton(
+                        onClick = {
+                            if (uiState.syncState is SyncState.Success) {
+                                viewModel.clearSyncState()
+                            }
+                            showSyncSheet = true
+                        },
+                    ) {
                         Icon(Icons.Rounded.Sync, contentDescription = "同步课表")
                     }
                 },
@@ -155,23 +188,35 @@ fun ScheduleScreen(
                     termStartDate = termStart,
                     selectedPalette = uiState.selectedPalette,
                     settings = uiState.settings,
+                    wallpaperBitmap = wallpaperBitmap,
                     onClusterClick = { cluster -> activeCluster = cluster },
                 )
             }
         }
 
-        uiState.activeError?.let { errorMsg ->
+        val syncSuccessNotice = (uiState.syncState as? SyncState.Success)
+            ?.takeIf { !showSyncSheet && it.closeSheet }
+        val snackbarMessage = uiState.activeError ?: syncSuccessNotice?.message
+        if (snackbarMessage != null) {
             Snackbar(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(16.dp),
                 action = {
-                    TextButton(onClick = viewModel::dismissError) {
+                    TextButton(
+                        onClick = {
+                            if (uiState.activeError != null) {
+                                viewModel.dismissError()
+                            } else {
+                                viewModel.clearSyncState()
+                            }
+                        },
+                    ) {
                         Text("关闭")
                     }
                 },
             ) {
-                Text(errorMsg)
+                Text(snackbarMessage)
             }
         }
 
@@ -261,3 +306,5 @@ fun ScheduleScreen(
         )
     }
 }
+
+private const val MAX_WALLPAPER_DIM = 1440

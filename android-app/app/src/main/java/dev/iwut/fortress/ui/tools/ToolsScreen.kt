@@ -879,9 +879,7 @@ private fun CreateCustomPaletteDialog(
     var localError by remember { mutableStateOf<String?>(null) }
 
     val parsedColors = remember(colorsText) {
-        colorsText.split(',', '，', '\n', ' ')
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
+        parseCustomPaletteColorTokens(colorsText)
     }
 
     AlertDialog(
@@ -940,11 +938,10 @@ private fun CreateCustomPaletteDialog(
             Button(
                 onClick = {
                     val trimmed = name.trim()
-                    val valid = parsedColors.filter { parsePaletteColor(it) != null }
                     when {
                         trimmed.isEmpty() -> localError = "请输入配色名称"
-                        valid.isEmpty() -> localError = "请至少填写一个有效色值（如 #3B82F6）"
-                        else -> onCreate(trimmed, valid)
+                        parsedColors.isEmpty() -> localError = "请至少填写一个有效色值（如 #3B82F6）"
+                        else -> onCreate(trimmed, parsedColors)
                     }
                 },
             ) {
@@ -952,6 +949,28 @@ private fun CreateCustomPaletteDialog(
             }
         },
     )
+}
+
+private val CUSTOM_PALETTE_COLOR_REGEX = Regex(
+    """rgba?\([^)]*\)|#[0-9a-fA-F]{3,8}""",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun parseCustomPaletteColorTokens(rawText: String): List<String> =
+    CUSTOM_PALETTE_COLOR_REGEX.findAll(rawText)
+        .map { match -> normalizePaletteColorToken(match.value) }
+        .filter { parsePaletteColor(it) != null }
+        .toList()
+
+internal fun normalizePaletteColorToken(raw: String): String {
+    val token = raw.trim()
+    if (token.startsWith("#") && token.length == 4) {
+        val r = token[1]
+        val g = token[2]
+        val b = token[3]
+        return "#$r$r$g$g$b$b"
+    }
+    return token
 }
 
 @Composable

@@ -40,6 +40,7 @@ class CountdownReceiver : BroadcastReceiver() {
 
         if (plain) {
             postPlainNotification(context, id, channelId, title, body)
+            ReminderScheduler.removeTrackedId(context, id)
         } else {
             val targetTimeMs = intent.getLongExtra(EXTRA_TARGET_MS, 0L)
             val triggerAtMs = intent.getLongExtra(EXTRA_TRIGGER_MS, 0L)
@@ -49,15 +50,26 @@ class CountdownReceiver : BroadcastReceiver() {
             }
             val ongoing = intent.getBooleanExtra(EXTRA_ONGOING, true)
             val autoDismiss = intent.getBooleanExtra(EXTRA_AUTO_DISMISS, true)
-            postCountdown(context, id, channelId, title, body, targetTimeMs, ongoing, autoDismiss)
+            val dismissScheduled = postCountdown(
+                context,
+                id,
+                channelId,
+                title,
+                body,
+                targetTimeMs,
+                ongoing,
+                autoDismiss,
+            )
+            if (!dismissScheduled) {
+                ReminderScheduler.removeTrackedId(context, id)
+            }
         }
-
-        ReminderScheduler.removeTrackedId(context, id)
     }
 
     private fun handleDismiss(context: Context, intent: Intent) {
         val id = intent.getIntExtra(EXTRA_ID, 0)
         val target = intent.getLongExtra(EXTRA_TARGET_MS, 0L)
+        ReminderScheduler.removeTrackedId(context, id)
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         val active = manager.activeNotifications.firstOrNull { it.id == id && it.tag == null }
         if (active?.notification?.`when` != target) return
@@ -115,10 +127,10 @@ internal fun postCountdown(
     targetTimeMs: Long,
     ongoing: Boolean,
     autoDismiss: Boolean,
-) {
+): Boolean {
     val now = System.currentTimeMillis()
     val remaining = targetTimeMs - now
-    if (remaining <= 0L) return
+    if (remaining <= 0L) return false
 
     val notification = if (Build.VERSION.SDK_INT >= 36) {
         Notification.Builder(context, channelId)
@@ -156,11 +168,11 @@ internal fun postCountdown(
             .build()
     }
 
-    val manager = context.getSystemService(NotificationManager::class.java) ?: return
+    val manager = context.getSystemService(NotificationManager::class.java) ?: return false
     manager.notify(id, notification)
-    if (!autoDismiss) return
+    if (!autoDismiss) return false
 
-    val alarms = context.getSystemService(AlarmManager::class.java) ?: return
+    val alarms = context.getSystemService(AlarmManager::class.java) ?: return false
     val dismiss = Intent(context, CountdownReceiver::class.java).apply {
         action = CountdownReceiver.ACTION_DISMISS
         putExtra(CountdownReceiver.EXTRA_ID, id)
@@ -177,4 +189,5 @@ internal fun postCountdown(
     } catch (_: SecurityException) {
         alarms.set(AlarmManager.RTC, targetTimeMs, operation)
     }
+    return true
 }

@@ -7,7 +7,9 @@ use serde_json::Value;
 
 use crate::crypto::{encrypt_cas_rsa, SecretCredentials};
 use crate::models::{IwutError, MobileAccountOption};
-use crate::tls::{ensure_allowed_whut_url, map_reqwest_error, send_whut_json, PinFailureSlot};
+use crate::tls::{
+    ensure_allowed_whut_url, map_reqwest_error, send_whut_json, TlsPolicyFailureSlot,
+};
 
 pub const CAS_RSA_URL: &str = "https://zhlgd.whut.edu.cn/tpass/rsa?skipWechat=true";
 pub const CAS_LOGIN_BASE: &str = "https://zhlgd.whut.edu.cn/tpass/login";
@@ -27,6 +29,7 @@ pub struct PendingSmsChallenge {
     pub sms_field_name: String,
     pub hidden_fields: Vec<(String, String)>,
     pub phone_tail: String,
+    pub allow_root_404: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -112,7 +115,11 @@ fn extract_sms_tail(html: &str) -> String {
         .unwrap_or_default()
 }
 
-pub(crate) fn detect_sms_challenge(html: &str, login_url: &str) -> Option<PendingSmsChallenge> {
+pub(crate) fn detect_sms_challenge(
+    html: &str,
+    login_url: &str,
+    allow_root_404: bool,
+) -> Option<PendingSmsChallenge> {
     let pm1_tag = extract_input_tag_by_attr(html, "id", "PM1")?;
     let sms_field_name = extract_attr_value(pm1_tag, "name")
         .map(str::trim)
@@ -126,6 +133,7 @@ pub(crate) fn detect_sms_challenge(html: &str, login_url: &str) -> Option<Pendin
         sms_field_name,
         hidden_fields,
         phone_tail,
+        allow_root_404,
     })
 }
 
@@ -211,9 +219,70 @@ pub(crate) fn parse_mobile_login_response(data: &Value) -> Result<MobileLoginOut
     Ok(MobileLoginOutcome::Success { redirect_url })
 }
 
+fn evaluate_cas_init_response(
+    init_url: &reqwest::Url,
+    init_status: StatusCode,
+    allow_root_404: bool,
+    has_creds: bool,
+) -> Result<bool, IwutError> {
+    ensure_allowed_whut_url(init_url.as_str())?;
+    if !init_url.as_str().starts_with(CAS_LOGIN_BASE) {
+        if init_status.is_success() || is_recoverable_root_404(init_url, init_status, allow_root_404)
+        {
+            return Ok(true);
+        }
+        return Err(IwutError::Network {
+            detail: format!("CAS redirect returned HTTP {init_status}"),
+        });
+    }
+    if !init_status.is_success() {
+        return Err(IwutError::Network {
+            detail: format!("CAS GET returned HTTP {init_status}"),
+        });
+    }
+    if !has_creds {
+        return Err(IwutError::InvalidCredentials);
+    }
+    Ok(false)
+}
+
+fn check_send_mobile_sms_response(data: &Value) -> Result<(), IwutError> {
+    if result_flag(data) != Some(true) {
+        let detail = data
+            .get("error")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("sendMobileCode rejected");
+        return Err(IwutError::Network {
+            detail: detail.to_string(),
+        });
+    }
+    Ok(())
+}
+
+fn validate_mobile_redirect_response(
+    follow_url: &reqwest::Url,
+    follow_status: StatusCode,
+    allow_root_404: bool,
+) -> Result<(), IwutError> {
+    ensure_allowed_whut_url(follow_url.as_str())?;
+    if follow_url.as_str().starts_with(CAS_LOGIN_BASE) {
+        return Err(IwutError::InvalidCredentials);
+    }
+    if !follow_status.is_success()
+        && !is_recoverable_root_404(follow_url, follow_status, allow_root_404)
+    {
+        return Err(IwutError::Network {
+            detail: format!("CAS mobile redirect returned HTTP {follow_status}"),
+        });
+    }
+    Ok(())
+}
+
 async fn handle_cas_post_response(
     resp: reqwest::Response,
-    pin_failure: &PinFailureSlot,
+    policy_failure: &TlsPolicyFailureSlot,
     allow_root_404: bool,
     pending_sms: &mut Option<PendingSmsChallenge>,
     check_wrong_password: bool,
@@ -230,12 +299,12 @@ async fn handle_cas_post_response(
             });
         }
         let body = resp.text().await.map_err(|e| {
-            map_reqwest_error(e, pin_failure, &format!("{label} response read failed"))
+            map_reqwest_error(e, policy_failure, &format!("{label} response read failed"))
         })?;
         if check_wrong_password && is_wrong_password_html(&body) {
             return Err(IwutError::InvalidCredentials);
         }
-        if let Some(challenge) = detect_sms_challenge(&body, final_url.as_str()) {
+        if let Some(challenge) = detect_sms_challenge(&body, final_url.as_str(), allow_root_404) {
             let phone_tail = challenge.phone_tail.clone();
             *pending_sms = Some(challenge);
             return Err(IwutError::SmsVerificationRequired { phone_tail });
@@ -254,15 +323,15 @@ async fn handle_cas_post_response(
 
 pub async fn cas_login_for_service(
     client: &reqwest::Client,
-    pin_failure: &PinFailureSlot,
-    creds: &SecretCredentials,
+    policy_failure: &TlsPolicyFailureSlot,
+    creds: Option<&SecretCredentials>,
     visitor_id: &str,
     target_service_url: &str,
     pending_sms: &mut Option<PendingSmsChallenge>,
 ) -> Result<(), IwutError> {
     cas_login_for_service_opts(
         client,
-        pin_failure,
+        policy_failure,
         creds,
         visitor_id,
         target_service_url,
@@ -274,8 +343,8 @@ pub async fn cas_login_for_service(
 
 pub async fn cas_login_for_service_opts(
     client: &reqwest::Client,
-    pin_failure: &PinFailureSlot,
-    creds: &SecretCredentials,
+    policy_failure: &TlsPolicyFailureSlot,
+    creds: Option<&SecretCredentials>,
     visitor_id: &str,
     target_service_url: &str,
     allow_root_404: bool,
@@ -289,41 +358,30 @@ pub async fn cas_login_for_service_opts(
     let login_url = format!("{CAS_LOGIN_BASE}?service={encoded_service}");
 
     // 1. Load CAS login page; if TGT session is already valid, CAS redirects straight to service.
-    pin_failure.take();
+    policy_failure.take();
     let init_resp = client
         .get(&login_url)
         .send()
         .await
-        .map_err(|e| map_reqwest_error(e, pin_failure, "CAS GET failed"))?;
+        .map_err(|e| map_reqwest_error(e, policy_failure, "CAS GET failed"))?;
     let init_status = init_resp.status();
     let init_url = init_resp.url().clone();
-    ensure_allowed_whut_url(init_url.as_str())?;
 
-    if !init_url.as_str().starts_with(CAS_LOGIN_BASE) {
-        if init_status.is_success() || is_recoverable_root_404(&init_url, init_status, allow_root_404)
-        {
-            return Ok(());
-        }
-        return Err(IwutError::Network {
-            detail: format!("CAS redirect returned HTTP {init_status}"),
-        });
+    if evaluate_cas_init_response(&init_url, init_status, allow_root_404, creds.is_some())? {
+        return Ok(());
     }
-    if !init_status.is_success() {
-        return Err(IwutError::Network {
-            detail: format!("CAS GET returned HTTP {init_status}"),
-        });
-    }
+    let creds = creds.ok_or(IwutError::InvalidCredentials)?;
 
     let login_html = init_resp
         .text()
         .await
-        .map_err(|e| map_reqwest_error(e, pin_failure, "CAS body read failed"))?;
+        .map_err(|e| map_reqwest_error(e, policy_failure, "CAS body read failed"))?;
     let lt = extract_hidden_input(&login_html, "lt").unwrap_or_default();
     let execution = extract_hidden_input(&login_html, "execution").unwrap_or_else(|| "e1s1".into());
     let event_id = extract_hidden_input(&login_html, "_eventId").unwrap_or_else(|| "submit".into());
 
     // 2. Fetch ephemeral RSA public key from CAS.
-    let rsa_json = send_whut_json(client.post(CAS_RSA_URL), pin_failure, "CAS RSA").await?;
+    let rsa_json = send_whut_json(client.post(CAS_RSA_URL), policy_failure, "CAS RSA").await?;
     let public_key = rsa_json["publicKey"]
         .as_str()
         .ok_or_else(|| IwutError::Parse {
@@ -335,7 +393,7 @@ pub async fn cas_login_for_service_opts(
     let pl = encrypt_cas_rsa(&creds.password, public_key)?;
 
     // 4. Submit encrypted login form and follow CAS ticket redirect into target WUT service.
-    pin_failure.take();
+    policy_failure.take();
     let resp = client
         .post(&login_url)
         .form(&[
@@ -350,15 +408,22 @@ pub async fn cas_login_for_service_opts(
         ])
         .send()
         .await
-        .map_err(|e| map_reqwest_error(e, pin_failure, "CAS POST failed"))?;
+        .map_err(|e| map_reqwest_error(e, policy_failure, "CAS POST failed"))?;
 
-    handle_cas_post_response(resp, pin_failure, allow_root_404, pending_sms, true, "CAS login")
-        .await
+    handle_cas_post_response(
+        resp,
+        policy_failure,
+        allow_root_404,
+        pending_sms,
+        true,
+        "CAS login",
+    )
+    .await
 }
 
 pub async fn cas_submit_sms_code(
     client: &reqwest::Client,
-    pin_failure: &PinFailureSlot,
+    policy_failure: &TlsPolicyFailureSlot,
     code: &str,
     allow_root_404: bool,
     pending_sms: &mut Option<PendingSmsChallenge>,
@@ -370,33 +435,45 @@ pub async fn cas_submit_sms_code(
     };
     ensure_allowed_whut_url(&challenge.login_url)?;
 
-    let mut form = challenge.hidden_fields;
+    let mut form = challenge.hidden_fields.clone();
     if !form.iter().any(|(k, _)| k == "_eventId") {
         form.push(("_eventId".into(), "submit".into()));
     }
     upsert_form_field(&mut form, &challenge.sms_field_name, code.trim());
 
-    pin_failure.take();
-    let resp = client
-        .post(&challenge.login_url)
-        .form(&form)
-        .send()
-        .await
-        .map_err(|e| map_reqwest_error(e, pin_failure, "CAS SMS POST failed"))?;
+    let effective_allow_404 = allow_root_404 || challenge.allow_root_404;
 
-    handle_cas_post_response(resp, pin_failure, allow_root_404, pending_sms, false, "CAS SMS").await
+    policy_failure.take();
+    let resp = match client.post(&challenge.login_url).form(&form).send().await {
+        Ok(resp) => resp,
+        Err(e) => {
+            let err = map_reqwest_error(e, policy_failure, "CAS SMS POST failed");
+            *pending_sms = Some(challenge);
+            return Err(err);
+        }
+    };
+
+    handle_cas_post_response(
+        resp,
+        policy_failure,
+        effective_allow_404,
+        pending_sms,
+        false,
+        "CAS SMS",
+    )
+    .await
 }
 
 pub async fn cas_fetch_mobile_captcha(
     client: &reqwest::Client,
-    pin_failure: &PinFailureSlot,
+    policy_failure: &TlsPolicyFailureSlot,
 ) -> Result<Vec<u8>, IwutError> {
-    pin_failure.take();
+    policy_failure.take();
     let resp = client
         .get(CAS_CODE_URL)
         .send()
         .await
-        .map_err(|e| map_reqwest_error(e, pin_failure, "CAS captcha GET failed"))?;
+        .map_err(|e| map_reqwest_error(e, policy_failure, "CAS captcha GET failed"))?;
     let status = resp.status();
     ensure_allowed_whut_url(resp.url().as_str())?;
     if !status.is_success() {
@@ -407,13 +484,13 @@ pub async fn cas_fetch_mobile_captcha(
     let bytes = resp
         .bytes()
         .await
-        .map_err(|e| map_reqwest_error(e, pin_failure, "CAS captcha read failed"))?;
+        .map_err(|e| map_reqwest_error(e, policy_failure, "CAS captcha read failed"))?;
     Ok(bytes.to_vec())
 }
 
 pub async fn cas_send_mobile_sms(
     client: &reqwest::Client,
-    pin_failure: &PinFailureSlot,
+    policy_failure: &TlsPolicyFailureSlot,
     mobile: &str,
     captcha: &str,
 ) -> Result<(), IwutError> {
@@ -425,27 +502,16 @@ pub async fn cas_send_mobile_sms(
             ("mobile", mobile.trim()),
             ("random", random.as_str()),
         ]),
-        pin_failure,
+        policy_failure,
         "CAS sendMobileCode",
     )
     .await?;
-    if result_flag(&data) == Some(false) {
-        let detail = data
-            .get("error")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("sendMobileCode rejected");
-        return Err(IwutError::Network {
-            detail: detail.to_string(),
-        });
-    }
-    Ok(())
+    check_send_mobile_sms_response(&data)
 }
 
 pub async fn cas_login_mobile(
     client: &reqwest::Client,
-    pin_failure: &PinFailureSlot,
+    policy_failure: &TlsPolicyFailureSlot,
     mobile: &str,
     code: &str,
     service_url: &str,
@@ -467,7 +533,7 @@ pub async fn cas_login_mobile(
 
     let data = send_whut_json(
         client.post(CAS_MOBILE_URL).form(&form),
-        pin_failure,
+        policy_failure,
         "CAS mobile login",
     )
     .await?;
@@ -479,23 +545,15 @@ pub async fn cas_login_mobile(
         MobileLoginOutcome::Success {
             redirect_url: Some(redirect_url),
         } => {
-            pin_failure.take();
+            policy_failure.take();
             let follow_resp = client
                 .get(&redirect_url)
                 .send()
                 .await
-                .map_err(|e| map_reqwest_error(e, pin_failure, "CAS mobile redirect failed"))?;
+                .map_err(|e| map_reqwest_error(e, policy_failure, "CAS mobile redirect failed"))?;
             let follow_status = follow_resp.status();
             let follow_url = follow_resp.url().clone();
-            ensure_allowed_whut_url(follow_url.as_str())?;
-            if !follow_status.is_success()
-                && !is_recoverable_root_404(&follow_url, follow_status, allow_root_404)
-            {
-                return Err(IwutError::Network {
-                    detail: format!("CAS mobile redirect returned HTTP {follow_status}"),
-                });
-            }
-            Ok(())
+            validate_mobile_redirect_response(&follow_url, follow_status, allow_root_404)
         }
         MobileLoginOutcome::Success { redirect_url: None } => Err(IwutError::InvalidCredentials),
     }
@@ -599,6 +657,7 @@ mod tests {
         let challenge = detect_sms_challenge(
             html,
             "https://zhlgd.whut.edu.cn/tpass/login?service=https%3A%2F%2Ftalent.whut.edu.cn%2F",
+            true,
         )
         .expect("should detect #PM1 SMS challenge");
         assert_eq!(
@@ -607,6 +666,7 @@ mod tests {
         );
         assert_eq!(challenge.sms_field_name, "phoneCode");
         assert_eq!(challenge.phone_tail, "8899");
+        assert!(challenge.allow_root_404);
         assert_eq!(
             challenge.hidden_fields,
             vec![
@@ -618,20 +678,22 @@ mod tests {
         );
 
         let fallback_html = r#"<input id="PM1" type="text"><p>短信已发送至 138****4321</p>"#;
-        let fallback = detect_sms_challenge(fallback_html, "https://zhlgd.whut.edu.cn/tpass/login")
-            .expect("should detect fallback #PM1 challenge");
+        let fallback =
+            detect_sms_challenge(fallback_html, "https://zhlgd.whut.edu.cn/tpass/login", false)
+                .expect("should detect fallback #PM1 challenge");
         assert_eq!(fallback.sms_field_name, "PM1");
         assert_eq!(fallback.phone_tail, "4321");
+        assert!(!fallback.allow_root_404);
 
-        assert!(detect_sms_challenge(r#"<input id="un" name="un">"#, CAS_LOGIN_BASE).is_none());
+        assert!(detect_sms_challenge(r#"<input id="un" name="un">"#, CAS_LOGIN_BASE, false).is_none());
     }
 
     #[tokio::test]
     async fn test_cas_submit_sms_without_pending_challenge_returns_parse_error() {
         let client = reqwest::Client::new();
-        let pin_failure = PinFailureSlot::default();
+        let policy_failure = TlsPolicyFailureSlot::default();
         let mut pending = None;
-        let err = cas_submit_sms_code(&client, &pin_failure, "123456", false, &mut pending)
+        let err = cas_submit_sms_code(&client, &policy_failure, "123456", false, &mut pending)
             .await
             .expect_err("must return Parse error when no pending SMS challenge exists");
         assert!(
@@ -639,6 +701,81 @@ mod tests {
             "expected Parse error, got {err:?}"
         );
         assert!(pending.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_cas_submit_sms_restores_challenge_on_transient_send_error() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let accept_task = tokio::spawn(async move {
+            let _ = listener.accept().await;
+        });
+
+        let client = reqwest::Client::builder()
+            .resolve("zhlgd.whut.edu.cn", addr)
+            .build()
+            .expect("build client");
+        let policy_failure = TlsPolicyFailureSlot::default();
+        let challenge = PendingSmsChallenge {
+            login_url: format!("https://zhlgd.whut.edu.cn:{}/tpass/login", addr.port()),
+            sms_field_name: "PM1".into(),
+            hidden_fields: vec![("lt".into(), "LT-1".into())],
+            phone_tail: "8899".into(),
+            allow_root_404: true,
+        };
+        let mut pending = Some(challenge.clone());
+
+        let err = cas_submit_sms_code(&client, &policy_failure, "123456", false, &mut pending)
+            .await
+            .expect_err("must fail when peer immediately closes socket");
+        let _ = accept_task.await;
+        assert!(
+            matches!(err, IwutError::Network { .. }),
+            "expected Network error, got {err:?}"
+        );
+        assert_eq!(pending, Some(challenge));
+    }
+
+    #[test]
+    fn test_cas_cookie_session_reuse_and_mobile_hardening() {
+        let talent_root = reqwest::Url::parse("https://talent.whut.edu.cn/").expect("url");
+        let cas_login = reqwest::Url::parse("https://zhlgd.whut.edu.cn/tpass/login?service=x").expect("url");
+        let jwxt_home = reqwest::Url::parse("https://jwxt.whut.edu.cn/jwapp/sys/homeapp/index.do").expect("url");
+
+        // Valid CASTGC redirect succeeds without credentials (including talent root 404).
+        assert!(
+            evaluate_cas_init_response(&talent_root, StatusCode::NOT_FOUND, true, false).unwrap()
+        );
+        assert!(evaluate_cas_init_response(&jwxt_home, StatusCode::OK, false, false).unwrap());
+        // Staying on CAS login without credentials returns InvalidCredentials.
+        assert!(matches!(
+            evaluate_cas_init_response(&cas_login, StatusCode::OK, false, false),
+            Err(IwutError::InvalidCredentials)
+        ));
+        // Staying on CAS login with credentials proceeds to form login.
+        assert!(!evaluate_cas_init_response(&cas_login, StatusCode::OK, false, true).unwrap());
+
+        // cas_send_mobile_sms requires result == true.
+        assert!(check_send_mobile_sms_response(&json!({"result": true})).is_ok());
+        assert!(check_send_mobile_sms_response(&json!({"result": "true"})).is_ok());
+        assert!(matches!(
+            check_send_mobile_sms_response(&json!({"result": false, "error": "图形验证码错误"})),
+            Err(IwutError::Network { ref detail }) if detail == "图形验证码错误"
+        ));
+        assert!(matches!(
+            check_send_mobile_sms_response(&json!({})),
+            Err(IwutError::Network { .. })
+        ));
+
+        // cas_login_mobile rejects redirects that land back on CAS_LOGIN_BASE.
+        assert!(matches!(
+            validate_mobile_redirect_response(&cas_login, StatusCode::OK, false),
+            Err(IwutError::InvalidCredentials)
+        ));
+        assert!(validate_mobile_redirect_response(&talent_root, StatusCode::NOT_FOUND, true).is_ok());
+        assert!(validate_mobile_redirect_response(&jwxt_home, StatusCode::OK, false).is_ok());
     }
 
     #[test]

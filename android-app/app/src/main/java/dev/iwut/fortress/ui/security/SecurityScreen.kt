@@ -1,6 +1,7 @@
 package dev.iwut.fortress.ui.security
 
 import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -73,10 +74,19 @@ fun SecurityScreen(
     uiState: SecurityUiState,
     viewModel: SecurityViewModel,
     modifier: Modifier = Modifier,
+    onBeginPanicWipe: () -> Unit = viewModel::executePanicWipe,
 ) {
     var editingCredential by remember { mutableStateOf<CredentialTarget?>(null) }
     var clearingCredential by remember { mutableStateOf<CredentialTarget?>(null) }
     var showPanicWipeDialog by remember { mutableStateOf(false) }
+    var activePrompt by remember { mutableStateOf<BiometricPrompt?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            activePrompt?.cancelAuthentication()
+            activePrompt = null
+        }
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var resumeTick by remember { mutableIntStateOf(0) }
@@ -107,13 +117,17 @@ fun SecurityScreen(
                 viewModel.showError(err.message ?: "无法初始化生物识别硬件密钥")
                 return
             }
-        launchBiometricPrompt(
+        activePrompt?.cancelAuthentication()
+        activePrompt = launchBiometricPrompt(
             activity = activity,
             cipher = cipher,
             title = "启用强生物识别硬件锁",
             subtitle = "仅使用 BIOMETRIC_STRONG 绑定 Tier-2 密钥",
             missingCipherMessage = "未取得硬件授权的加密器",
-            onAuthenticated = viewModel::enableBiometricLock,
+            onAuthenticated = { authedCipher ->
+                activePrompt = null
+                viewModel.enableBiometricLock(authedCipher)
+            },
             onError = viewModel::showError,
         )
     }
@@ -458,7 +472,7 @@ fun SecurityScreen(
                 Button(
                     onClick = {
                         showPanicWipeDialog = false
-                        viewModel.executePanicWipe()
+                        onBeginPanicWipe()
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,

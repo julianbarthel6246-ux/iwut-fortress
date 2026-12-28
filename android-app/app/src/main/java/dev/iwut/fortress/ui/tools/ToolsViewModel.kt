@@ -139,6 +139,15 @@ class ToolsViewModel(
                 writableCalendars = writable,
             )
         }
+        if (dndStatus.policyAccess && _uiState.value.settings.courseDndEnabled && !dndStatus.ruleEnabled) {
+            viewModelScope.launch {
+                val refreshed = withContext(Dispatchers.IO) {
+                    CourseDndScheduler.refresh(appContext)
+                    CourseDndScheduler.status(appContext)
+                }
+                _uiState.update { it.copy(dndStatus = refreshed) }
+            }
+        }
     }
 
     fun clearMessages() {

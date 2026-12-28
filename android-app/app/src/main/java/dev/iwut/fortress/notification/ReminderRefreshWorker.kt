@@ -9,6 +9,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import dev.iwut.fortress.FortressApp
 import dev.iwut.fortress.data.AppSettingsEntity
 import dev.iwut.fortress.data.EncryptedDatabase
 import dev.iwut.fortress.dnd.CourseDndScheduler
@@ -36,7 +37,8 @@ class ReminderRefreshWorker(
         }
 
         return runCatchingCancellable {
-            val vault = StrongBoxVault(applicationContext)
+            val vault = (applicationContext as? FortressApp)?.vault
+                ?: StrongBoxVault(applicationContext)
             val db = EncryptedDatabase.getInstance(applicationContext, vault)
             val dao = db.campusDao()
             val courses = dao.getAllCourses()

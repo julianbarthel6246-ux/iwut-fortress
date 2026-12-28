@@ -70,8 +70,7 @@ class CampusViewModel(
                 _uiState.update { state ->
                     state.copy(
                         profile = profile,
-                        showGradesEntry = profile == null ||
-                            profile.academicSystem == AcademicSystem.BACHELOR.name,
+                        showGradesEntry = profile?.academicSystem != AcademicSystem.MASTER.name,
                     )
                 }
             }

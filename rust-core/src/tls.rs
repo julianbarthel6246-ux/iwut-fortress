@@ -37,16 +37,27 @@ fn ensure_crypto_provider() {
     });
 }
 
-#[derive(Debug, Default)]
-pub struct PinFailureSlot(Mutex<Option<String>>);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TlsPolicyFailure {
+    PinMismatch(String),
+    DisallowedHost(String),
+}
 
-impl PinFailureSlot {
-    pub fn record(&self, host: String) {
+#[derive(Debug, Default)]
+pub struct TlsPolicyFailureSlot(Mutex<Option<TlsPolicyFailure>>);
+
+impl TlsPolicyFailureSlot {
+    pub fn record_pin_mismatch(&self, host: String) {
         let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        *guard = Some(host);
+        *guard = Some(TlsPolicyFailure::PinMismatch(host));
     }
 
-    pub fn take(&self) -> Option<String> {
+    pub fn record_disallowed_host(&self, host: String) {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(TlsPolicyFailure::DisallowedHost(host));
+    }
+
+    pub fn take(&self) -> Option<TlsPolicyFailure> {
         let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
         guard.take()
     }
@@ -123,27 +134,27 @@ pub fn verify_ov_organization(
 
 pub fn map_reqwest_error(
     err: reqwest::Error,
-    pin_failure: &PinFailureSlot,
+    policy_failure: &TlsPolicyFailureSlot,
     context: &str,
 ) -> IwutError {
-    if let Some(host) = pin_failure.take() {
-        IwutError::CertificatePinMismatch { host }
-    } else {
-        IwutError::Network {
+    match policy_failure.take() {
+        Some(TlsPolicyFailure::PinMismatch(host)) => IwutError::CertificatePinMismatch { host },
+        Some(TlsPolicyFailure::DisallowedHost(host)) => IwutError::DisallowedHost { host },
+        None => IwutError::Network {
             detail: format!("{context}: {err}"),
-        }
+        },
     }
 }
 
 pub(crate) async fn send_whut_json_keep_pin(
     req: reqwest::RequestBuilder,
-    pin_failure: &PinFailureSlot,
+    policy_failure: &TlsPolicyFailureSlot,
     label: &str,
 ) -> Result<serde_json::Value, IwutError> {
     let resp = req
         .send()
         .await
-        .map_err(|e| map_reqwest_error(e, pin_failure, label))?;
+        .map_err(|e| map_reqwest_error(e, policy_failure, label))?;
     ensure_allowed_whut_url(resp.url().as_str())?;
     let status = resp.status();
     if !status.is_success() {
@@ -154,7 +165,7 @@ pub(crate) async fn send_whut_json_keep_pin(
     let body = resp
         .text()
         .await
-        .map_err(|e| map_reqwest_error(e, pin_failure, &format!("{label} read failed")))?;
+        .map_err(|e| map_reqwest_error(e, policy_failure, &format!("{label} read failed")))?;
     serde_json::from_str(&body).map_err(|e| IwutError::Parse {
         detail: format!("{label} JSON parse failed: {e}"),
     })
@@ -162,11 +173,31 @@ pub(crate) async fn send_whut_json_keep_pin(
 
 pub(crate) async fn send_whut_json(
     req: reqwest::RequestBuilder,
-    pin_failure: &PinFailureSlot,
+    policy_failure: &TlsPolicyFailureSlot,
     label: &str,
 ) -> Result<serde_json::Value, IwutError> {
-    pin_failure.take();
-    send_whut_json_keep_pin(req, pin_failure, label).await
+    policy_failure.take();
+    send_whut_json_keep_pin(req, policy_failure, label).await
+}
+
+fn validate_redirect(
+    previous_len: usize,
+    next: &Url,
+    policy_failure: &TlsPolicyFailureSlot,
+) -> Result<(), &'static str> {
+    if previous_len >= 10 {
+        return Err("too many redirects");
+    }
+    if next.scheme() != "https" {
+        policy_failure.record_disallowed_host(next.as_str().to_string());
+        return Err("blocked non-HTTPS redirect");
+    }
+    let host = next.host_str().unwrap_or_default();
+    if !is_allowed_whut_host(host) {
+        policy_failure.record_disallowed_host(host.to_string());
+        return Err("blocked off-domain redirect");
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -176,7 +207,7 @@ struct WutPinnedVerifier {
     strict_pinning: bool,
     pins: &'static [&'static str],
     expected_org: &'static str,
-    pin_failure: Arc<PinFailureSlot>,
+    policy_failure: Arc<TlsPolicyFailureSlot>,
 }
 
 impl WutPinnedVerifier {
@@ -184,11 +215,21 @@ impl WutPinnedVerifier {
         strict_pinning: bool,
         pins: &'static [&'static str],
         expected_org: &'static str,
-        pin_failure: Arc<PinFailureSlot>,
+        policy_failure: Arc<TlsPolicyFailureSlot>,
     ) -> Result<Self, IwutError> {
-        ensure_crypto_provider();
         let mut root_store = RootCertStore::empty();
         root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        Self::from_root_store(root_store, strict_pinning, pins, expected_org, policy_failure)
+    }
+
+    fn from_root_store(
+        root_store: RootCertStore,
+        strict_pinning: bool,
+        pins: &'static [&'static str],
+        expected_org: &'static str,
+        policy_failure: Arc<TlsPolicyFailureSlot>,
+    ) -> Result<Self, IwutError> {
+        ensure_crypto_provider();
         let provider = Arc::new(ring_crypto_provider());
         let inner = WebPkiServerVerifier::builder_with_provider(
             Arc::new(root_store),
@@ -227,8 +268,32 @@ impl WutPinnedVerifier {
             strict_pinning,
             pins,
             expected_org,
-            pin_failure,
+            policy_failure,
         })
+    }
+
+    fn verify_chained_to_pinned_cert(
+        cert: &CertificateDer<'_>,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> bool {
+        let mut store = RootCertStore::empty();
+        if store.add(cert.clone()).is_err() {
+            return false;
+        }
+        let Ok(verifier) = WebPkiServerVerifier::builder_with_provider(
+            Arc::new(store),
+            Arc::new(ring_crypto_provider()),
+        )
+        .build() else {
+            return false;
+        };
+        verifier
+            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+            .is_ok()
     }
 
     fn verify_pins_and_org(
@@ -241,32 +306,38 @@ impl WutPinnedVerifier {
         now: UnixTime,
     ) -> Result<(), TlsError> {
         if verify_ov_organization(end_entity, self.expected_org).is_err() {
-            self.pin_failure.record(host.to_string());
+            self.policy_failure.record_pin_mismatch(host.to_string());
             return Err(TlsError::InvalidCertificate(
                 CertificateError::ApplicationVerificationFailure,
             ));
         }
 
-        let mut pin_matched = false;
-        for cert in std::iter::once(end_entity).chain(intermediates.iter()) {
-            let spki = spki_sha256_b64(cert)?;
-            if self.pins.iter().any(|expected| *expected == spki) {
-                pin_matched = true;
-                break;
-            }
-        }
-        if !pin_matched {
-            if let Some(ref root_verifier) = self.pinned_root_verifier {
-                if root_verifier
-                    .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
-                    .is_ok()
-                {
-                    pin_matched = true;
-                }
-            }
-        }
-        if !pin_matched {
-            self.pin_failure.record(host.to_string());
+        let chained_to_pinned_root = self.pinned_root_verifier.as_ref().is_some_and(|rv| {
+            rv.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+                .is_ok()
+        });
+
+        let leaf_spki_matched = spki_sha256_b64(end_entity)
+            .map(|spki| self.pins.contains(&spki.as_str()))
+            .unwrap_or(false);
+
+        let chained_to_pinned_intermediate =
+            !chained_to_pinned_root && !leaf_spki_matched && intermediates.iter().any(|cert| {
+                spki_sha256_b64(cert)
+                    .map(|spki| self.pins.contains(&spki.as_str()))
+                    .unwrap_or(false)
+                    && Self::verify_chained_to_pinned_cert(
+                        cert,
+                        end_entity,
+                        intermediates,
+                        server_name,
+                        ocsp_response,
+                        now,
+                    )
+            });
+
+        if !(chained_to_pinned_root || leaf_spki_matched || chained_to_pinned_intermediate) {
+            self.policy_failure.record_pin_mismatch(host.to_string());
             return Err(TlsError::InvalidCertificate(
                 CertificateError::ApplicationVerificationFailure,
             ));
@@ -290,6 +361,7 @@ impl ServerCertVerifier for WutPinnedVerifier {
         };
 
         if !is_allowed_whut_host(&host) {
+            self.policy_failure.record_disallowed_host(host);
             return Err(TlsError::InvalidCertificate(CertificateError::NotValidForName));
         }
 
@@ -331,13 +403,13 @@ impl ServerCertVerifier for WutPinnedVerifier {
 
 pub fn build_wut_http_client_with_jar(
     strict_pinning: bool,
-    pin_failure: Arc<PinFailureSlot>,
+    policy_failure: Arc<TlsPolicyFailureSlot>,
 ) -> Result<(reqwest::Client, Arc<reqwest::cookie::Jar>), IwutError> {
     let verifier = Arc::new(WutPinnedVerifier::new(
         strict_pinning,
         WHUT_CA_SPKI_PINS,
         WHUT_EXPECTED_ORG,
-        pin_failure,
+        Arc::clone(&policy_failure),
     )?);
     let provider = Arc::new(ring_crypto_provider());
     let tls_config = ClientConfig::builder_with_provider(provider)
@@ -349,19 +421,11 @@ pub fn build_wut_http_client_with_jar(
         .with_custom_certificate_verifier(verifier)
         .with_no_client_auth();
 
-    let redirect_policy = Policy::custom(|attempt| {
-        if attempt.previous().len() >= 10 {
-            return attempt.error("too many redirects");
+    let redirect_policy = Policy::custom(move |attempt| {
+        match validate_redirect(attempt.previous().len(), attempt.url(), &policy_failure) {
+            Ok(()) => attempt.follow(),
+            Err(msg) => attempt.error(msg),
         }
-        let next = attempt.url();
-        if next.scheme() != "https" {
-            return attempt.error("blocked non-HTTPS redirect");
-        }
-        let host = next.host_str().unwrap_or_default();
-        if !is_allowed_whut_host(host) {
-            return attempt.error("blocked off-domain redirect");
-        }
-        attempt.follow()
     });
 
     let jar = Arc::new(reqwest::cookie::Jar::default());
@@ -537,7 +601,7 @@ RnIx
         let server_name = ServerName::try_from("zhlgd.whut.edu.cn").expect("valid DNS name");
         let now = UnixTime::since_unix_epoch(std::time::Duration::from_secs(1_799_971_200));
 
-        let slot = Arc::new(PinFailureSlot::default());
+        let slot = Arc::new(TlsPolicyFailureSlot::default());
         let ok_verifier = WutPinnedVerifier::new(
             true,
             WHUT_CA_SPKI_PINS,
@@ -574,10 +638,13 @@ RnIx
                 now,
             )
             .is_err());
-        assert_eq!(slot.take().as_deref(), Some("zhlgd.whut.edu.cn"));
+        assert_eq!(
+            slot.take(),
+            Some(TlsPolicyFailure::PinMismatch("zhlgd.whut.edu.cn".into()))
+        );
 
         // Re-record and verify map_reqwest_error yields CertificatePinMismatch
-        slot.record("jwxt.whut.edu.cn".into());
+        slot.record_pin_mismatch("jwxt.whut.edu.cn".into());
         let client = build_wut_http_client_with_jar(true, Arc::clone(&slot))
             .expect("build client")
             .0;
@@ -607,7 +674,7 @@ RnIx
             "2027-01-15"
         );
 
-        let slot = Arc::new(PinFailureSlot::default());
+        let slot = Arc::new(TlsPolicyFailureSlot::default());
 
         // 1. Default dual pins (no root sent in intermediates)
         let default_verifier = WutPinnedVerifier::new(
@@ -665,7 +732,10 @@ RnIx
                 CertificateError::ApplicationVerificationFailure
             ))
         ));
-        assert_eq!(slot.take().as_deref(), Some("zhlgd.whut.edu.cn"));
+        assert_eq!(
+            slot.take(),
+            Some(TlsPolicyFailure::PinMismatch("zhlgd.whut.edu.cn".into()))
+        );
 
         // 5. Valid pins with wrong expected OV org must fail and record host
         let bad_org_verifier =
@@ -677,6 +747,284 @@ RnIx
                 CertificateError::ApplicationVerificationFailure
             ))
         ));
-        assert_eq!(slot.take().as_deref(), Some("zhlgd.whut.edu.cn"));
+        assert_eq!(
+            slot.take(),
+            Some(TlsPolicyFailure::PinMismatch("zhlgd.whut.edu.cn".into()))
+        );
+    }
+
+    fn der_tlv(tag: u8, body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(4 + body.len());
+        out.push(tag);
+        if body.len() < 128 {
+            out.push(body.len() as u8);
+        } else if body.len() < 256 {
+            out.push(0x81);
+            out.push(body.len() as u8);
+        } else {
+            out.push(0x82);
+            out.push((body.len() >> 8) as u8);
+            out.push((body.len() & 0xff) as u8);
+        }
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn der_seq(parts: &[&[u8]]) -> Vec<u8> {
+        let body: Vec<u8> = parts.iter().flat_map(|p| p.iter().copied()).collect();
+        der_tlv(0x30, &body)
+    }
+
+    fn der_name(org: &str, cn: &str) -> Vec<u8> {
+        let rdn_o = der_tlv(
+            0x31,
+            &der_seq(&[&[0x06, 0x03, 0x55, 0x04, 0x0a], &der_tlv(0x0c, org.as_bytes())]),
+        );
+        let rdn_cn = der_tlv(
+            0x31,
+            &der_seq(&[&[0x06, 0x03, 0x55, 0x04, 0x03], &der_tlv(0x0c, cn.as_bytes())]),
+        );
+        der_seq(&[&rdn_o, &rdn_cn])
+    }
+
+    fn build_test_rsa_cert(
+        serial: u8,
+        issuer_der: &[u8],
+        subject_der: &[u8],
+        subject_key: &rsa::RsaPrivateKey,
+        signer_key: &rsa::RsaPrivateKey,
+        is_ca: bool,
+        dns_san: Option<&str>,
+    ) -> CertificateDer<'static> {
+        use pkcs8::EncodePublicKey;
+        use rsa::pkcs1v15::SigningKey;
+        use rsa::signature::{SignatureEncoding, Signer};
+
+        const SHA256_RSA_ALG: &[u8] = &[
+            0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b, 0x05,
+            0x00,
+        ];
+        let version = [0xa0, 0x03, 0x02, 0x01, 0x02];
+        let serial_der = der_tlv(0x02, &[serial]);
+        let validity = der_seq(&[
+            &der_tlv(0x17, b"260101000000Z"),
+            &der_tlv(0x17, b"280101000000Z"),
+        ]);
+        let spki = subject_key
+            .to_public_key()
+            .to_public_key_der()
+            .expect("encode test SPKI DER");
+
+        let mut ext_entries = Vec::new();
+        if is_ca {
+            let bc_val = der_tlv(0x04, &der_seq(&[&[0x01, 0x01, 0xff]]));
+            ext_entries.push(der_seq(&[
+                &[0x06, 0x03, 0x55, 0x1d, 0x13],
+                &[0x01, 0x01, 0xff],
+                &bc_val,
+            ]));
+            let ku_val = der_tlv(0x04, &[0x03, 0x02, 0x01, 0x06]);
+            ext_entries.push(der_seq(&[
+                &[0x06, 0x03, 0x55, 0x1d, 0x0f],
+                &[0x01, 0x01, 0xff],
+                &ku_val,
+            ]));
+        } else {
+            let bc_val = der_tlv(0x04, &der_seq(&[]));
+            ext_entries.push(der_seq(&[
+                &[0x06, 0x03, 0x55, 0x1d, 0x13],
+                &[0x01, 0x01, 0xff],
+                &bc_val,
+            ]));
+            let eku_val = der_tlv(
+                0x04,
+                &der_seq(&[&[0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01]]),
+            );
+            ext_entries.push(der_seq(&[&[0x06, 0x03, 0x55, 0x1d, 0x25], &eku_val]));
+        }
+        if let Some(dns) = dns_san {
+            let san_val = der_tlv(0x04, &der_seq(&[&der_tlv(0x82, dns.as_bytes())]));
+            ext_entries.push(der_seq(&[&[0x06, 0x03, 0x55, 0x1d, 0x11], &san_val]));
+        }
+        let ext_refs: Vec<&[u8]> = ext_entries.iter().map(Vec::as_slice).collect();
+        let exts = der_tlv(0xa3, &der_seq(&ext_refs));
+
+        let tbs = der_seq(&[
+            &version,
+            &serial_der,
+            SHA256_RSA_ALG,
+            issuer_der,
+            &validity,
+            subject_der,
+            spki.as_bytes(),
+            &exts,
+        ]);
+
+        let sig = SigningKey::<Sha256>::new(signer_key.clone()).sign(&tbs);
+        let mut sig_bits = Vec::with_capacity(1 + sig.to_bytes().len());
+        sig_bits.push(0x00);
+        sig_bits.extend_from_slice(sig.to_bytes().as_ref());
+        let sig_der = der_tlv(0x03, &sig_bits);
+
+        CertificateDer::from(der_seq(&[&tbs, SHA256_RSA_ALG, &sig_der]))
+    }
+
+    #[test]
+    fn test_unchained_intermediate_injection_is_rejected() {
+        let mut rng = rand::rngs::OsRng;
+        let rogue_root_key = rsa::RsaPrivateKey::new(&mut rng, 2048).expect("rogue root key");
+        let rogue_inter_key = rsa::RsaPrivateKey::new(&mut rng, 2048).expect("rogue inter key");
+        let rogue_leaf_key = rsa::RsaPrivateKey::new(&mut rng, 2048).expect("rogue leaf key");
+
+        let root_name = der_name("Rogue WebPKI Root", "Rogue Root CA");
+        let inter_name = der_name("Rogue WebPKI Intermediate", "Rogue Issuing CA");
+        let leaf_name = der_name(WHUT_EXPECTED_ORG, "zhlgd.whut.edu.cn");
+
+        let rogue_root = build_test_rsa_cert(
+            1,
+            &root_name,
+            &root_name,
+            &rogue_root_key,
+            &rogue_root_key,
+            true,
+            None,
+        );
+        let rogue_inter = build_test_rsa_cert(
+            2,
+            &root_name,
+            &inter_name,
+            &rogue_inter_key,
+            &rogue_root_key,
+            true,
+            None,
+        );
+        let rogue_leaf = build_test_rsa_cert(
+            3,
+            &inter_name,
+            &leaf_name,
+            &rogue_leaf_key,
+            &rogue_inter_key,
+            false,
+            Some("zhlgd.whut.edu.cn"),
+        );
+        let real_whut_intermediate = decode_pem_der(WHUT_INTERMEDIATE_PEM);
+
+        assert!(verify_ov_organization(&rogue_leaf, WHUT_EXPECTED_ORG).is_ok());
+
+        let mut roots_with_rogue = RootCertStore::empty();
+        roots_with_rogue.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        roots_with_rogue
+            .add(rogue_root.clone())
+            .expect("add rogue root to inner store");
+
+        let server_name = ServerName::try_from("zhlgd.whut.edu.cn").expect("valid DNS name");
+        let now = UnixTime::since_unix_epoch(std::time::Duration::from_secs(1_799_971_200));
+        let injected_intermediates = [rogue_inter, real_whut_intermediate];
+
+        // Non-strict verifier accepts the rogue CA chain (confirming inner WebPKI validation succeeds).
+        let non_strict_slot = Arc::new(TlsPolicyFailureSlot::default());
+        let non_strict_verifier = WutPinnedVerifier::from_root_store(
+            roots_with_rogue.clone(),
+            false,
+            WHUT_CA_SPKI_PINS,
+            WHUT_EXPECTED_ORG,
+            Arc::clone(&non_strict_slot),
+        )
+        .expect("build non-strict verifier");
+        assert!(non_strict_verifier
+            .verify_server_cert(&rogue_leaf, &injected_intermediates, &server_name, &[], now)
+            .is_ok());
+        assert_eq!(non_strict_slot.take(), None);
+
+        // Strict verifier with default dual pins MUST reject unchained WHUT intermediate injection.
+        let strict_slot = Arc::new(TlsPolicyFailureSlot::default());
+        let strict_verifier = WutPinnedVerifier::from_root_store(
+            roots_with_rogue.clone(),
+            true,
+            WHUT_CA_SPKI_PINS,
+            WHUT_EXPECTED_ORG,
+            Arc::clone(&strict_slot),
+        )
+        .expect("build strict verifier");
+        assert!(matches!(
+            strict_verifier.verify_server_cert(
+                &rogue_leaf,
+                &injected_intermediates,
+                &server_name,
+                &[],
+                now,
+            ),
+            Err(TlsError::InvalidCertificate(
+                CertificateError::ApplicationVerificationFailure
+            ))
+        ));
+        assert_eq!(
+            strict_slot.take(),
+            Some(TlsPolicyFailure::PinMismatch("zhlgd.whut.edu.cn".into()))
+        );
+
+        // Even with intermediate-only pin, unchained WHUT intermediate injection MUST be rejected.
+        let inter_only_verifier = WutPinnedVerifier::from_root_store(
+            roots_with_rogue,
+            true,
+            &["2tJ8M/9cRsT1fURyr1gOdW2fbIxW49qcEvw7Zfco3hM="],
+            WHUT_EXPECTED_ORG,
+            Arc::clone(&strict_slot),
+        )
+        .expect("build inter-only verifier");
+        assert!(matches!(
+            inter_only_verifier.verify_server_cert(
+                &rogue_leaf,
+                &injected_intermediates,
+                &server_name,
+                &[],
+                now,
+            ),
+            Err(TlsError::InvalidCertificate(
+                CertificateError::ApplicationVerificationFailure
+            ))
+        ));
+        assert_eq!(
+            strict_slot.take(),
+            Some(TlsPolicyFailure::PinMismatch("zhlgd.whut.edu.cn".into()))
+        );
+    }
+
+    #[test]
+    fn test_redirect_policy_records_disallowed_host_and_maps_error() {
+        let slot = Arc::new(TlsPolicyFailureSlot::default());
+        let allowed = Url::parse("https://jwxt.whut.edu.cn/jwapp").expect("url");
+        assert!(validate_redirect(0, &allowed, &slot).is_ok());
+        assert_eq!(slot.take(), None);
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let client = build_wut_http_client_with_jar(true, Arc::clone(&slot))
+            .expect("build client")
+            .0;
+
+        let off_domain = Url::parse("https://evil.example.com/steal").expect("url");
+        assert!(validate_redirect(1, &off_domain, &slot).is_err());
+        let req_err = rt
+            .block_on(client.get("http://zhlgd.whut.edu.cn").send())
+            .expect_err("http URL must fail");
+        assert!(matches!(
+            map_reqwest_error(req_err, &slot, "redirect"),
+            IwutError::DisallowedHost { ref host } if host == "evil.example.com"
+        ));
+
+        let non_https = Url::parse("http://zhlgd.whut.edu.cn/tpass/login").expect("url");
+        assert!(validate_redirect(1, &non_https, &slot).is_err());
+        let req_err2 = rt
+            .block_on(client.get("http://zhlgd.whut.edu.cn").send())
+            .expect_err("http URL must fail");
+        assert!(matches!(
+            map_reqwest_error(req_err2, &slot, "redirect"),
+            IwutError::DisallowedHost { ref host } if host == "http://zhlgd.whut.edu.cn/tpass/login"
+        ));
+
+        assert!(validate_redirect(10, &allowed, &slot).is_err());
+        assert_eq!(slot.take(), None);
     }
 }

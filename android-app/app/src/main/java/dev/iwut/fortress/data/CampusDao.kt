@@ -35,6 +35,9 @@ interface CampusDao {
     @Query("DELETE FROM courses WHERE name = :name AND source = :source")
     suspend fun deleteCoursesByNameAndSource(name: String, source: String)
 
+    @Query("DELETE FROM courses WHERE source != :preservedSource")
+    suspend fun deleteCoursesExceptSource(preservedSource: String)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCourses(items: List<CourseEntity>)
 

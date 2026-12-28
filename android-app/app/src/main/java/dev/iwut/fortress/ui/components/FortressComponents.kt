@@ -135,7 +135,7 @@ fun launchBiometricPrompt(
     missingCipherMessage: String = "未获得硬件授权的加密凭据",
     onAuthenticated: (Cipher) -> Unit,
     onError: (String) -> Unit,
-) {
+): BiometricPrompt? {
     val executor = ContextCompat.getMainExecutor(activity)
     val callback = object : BiometricPrompt.AuthenticationCallback() {
         override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
@@ -167,12 +167,13 @@ fun launchBiometricPrompt(
         .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
         .build()
 
-    runCatching {
-        BiometricPrompt(activity, executor, callback)
-            .authenticate(promptInfo, BiometricPrompt.CryptoObject(cipher))
+    return runCatching {
+        BiometricPrompt(activity, executor, callback).also { prompt ->
+            prompt.authenticate(promptInfo, BiometricPrompt.CryptoObject(cipher))
+        }
     }.onFailure { err ->
         onError(err.message ?: "无法唤起强生物识别验证")
-    }
+    }.getOrNull()
 }
 
 /**

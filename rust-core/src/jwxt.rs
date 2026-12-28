@@ -9,7 +9,9 @@ use crate::crypto::SecretCredentials;
 use crate::models::{CourseItem, ExamItem, GradeItem, IwutError, TermSchedule};
 use crate::share::URI_COMPONENT_ENCODE_SET;
 use crate::time::{is_valid_ymd, parse_hhmm_minutes, MAX_SECTION, MAX_WEEK};
-use crate::tls::{ensure_allowed_whut_url, map_reqwest_error, send_whut_json, PinFailureSlot};
+use crate::tls::{
+    ensure_allowed_whut_url, map_reqwest_error, send_whut_json, TlsPolicyFailureSlot,
+};
 
 const BACHELOR_HOME_SERVICE: &str =
     "https://jwxt.whut.edu.cn/jwapp/sys/homeapp/index.do?forceCas=1";
@@ -185,21 +187,24 @@ pub fn parse_bachelor_exam_response(json: &Value) -> Result<Vec<ExamItem>, IwutE
             detail: "missing notArranged array in exam response".into(),
         })?;
 
-    let mut arranged_exams = Vec::with_capacity(arranged.len());
+    let mut arranged_exams = Vec::with_capacity(arranged.len() + not_arranged.len());
     for (idx, row) in arranged.iter().enumerate() {
         let (course_code, course_name) = require_bachelor_exam_row(row)?;
         let sequence = clean_str(&row["KXH"]);
         let idx_str = idx.to_string();
-        let id = [
-            course_code.as_str(),
-            sequence.as_str(),
-            course_name.as_str(),
-            idx_str.as_str(),
-        ]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("-");
+        let id = format!(
+            "arr-{}",
+            [
+                course_code.as_str(),
+                sequence.as_str(),
+                course_name.as_str(),
+                idx_str.as_str(),
+            ]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("-")
+        );
         let time = parse_exam_time(&clean_str(&row["KSSJMS"]), false);
         arranged_exams.push(ExamItem {
             id,
@@ -229,11 +234,14 @@ pub fn parse_bachelor_exam_response(json: &Value) -> Result<Vec<ExamItem>, IwutE
     for (idx, row) in not_arranged.iter().enumerate() {
         let (course_code, course_name) = require_bachelor_exam_row(row)?;
         let idx_str = idx.to_string();
-        let id = [course_code.as_str(), course_name.as_str(), idx_str.as_str()]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("-");
+        let id = format!(
+            "unarr-{}",
+            [course_code.as_str(), course_name.as_str(), idx_str.as_str()]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("-")
+        );
         arranged_exams.push(ExamItem {
             id,
             course_name,
@@ -271,21 +279,65 @@ fn require_bachelor_exam_row(row: &Value) -> Result<(String, String), IwutError>
     Ok((course_code, course_name))
 }
 
+fn parse_current_user_json(user_json: &Value) -> (String, String) {
+    let datas = &user_json["datas"];
+    (
+        clean_str(&datas["userId"]),
+        clean_str(&datas["welcomeInfo"]["xnxqdm"]),
+    )
+}
+
 async fn fetch_current_user(
     client: &reqwest::Client,
-    pin_failure: &PinFailureSlot,
+    policy_failure: &TlsPolicyFailureSlot,
 ) -> Result<(String, String), IwutError> {
     let user_json = send_whut_json(
         client.get(CURRENT_USER_URL).header("Fetch-Api", "true"),
-        pin_failure,
+        policy_failure,
         "currentUser.do",
     )
     .await?;
-    let datas = &user_json["datas"];
-    Ok((
-        clean_str(&datas["userId"]),
-        clean_str(&datas["welcomeInfo"]["xnxqdm"]),
-    ))
+    Ok(parse_current_user_json(&user_json))
+}
+
+async fn fetch_bachelor_home_user(
+    client: &reqwest::Client,
+    policy_failure: &TlsPolicyFailureSlot,
+    creds: Option<&SecretCredentials>,
+    visitor_id: &str,
+    pending_sms: &mut Option<PendingSmsChallenge>,
+) -> Result<(String, String), IwutError> {
+    cas_login_for_service(
+        client,
+        policy_failure,
+        creds,
+        visitor_id,
+        BACHELOR_HOME_SERVICE,
+        pending_sms,
+    )
+    .await?;
+
+    policy_failure.take();
+    let role_resp = client
+        .post(CHANGE_ROLE_URL)
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .send()
+        .await
+        .map_err(|e| map_reqwest_error(e, policy_failure, "changeAppRole.do"))?;
+    ensure_allowed_whut_url(role_resp.url().as_str())?;
+    if !role_resp.status().is_success() {
+        return Err(IwutError::Network {
+            detail: format!("changeAppRole.do returned HTTP {}", role_resp.status()),
+        });
+    }
+
+    let (student_id, term_code) = fetch_current_user(client, policy_failure).await?;
+    if student_id.is_empty() || term_code.is_empty() {
+        return Err(IwutError::Parse {
+            detail: "missing userId or xnxqdm in currentUser.do".into(),
+        });
+    }
+    Ok((student_id, term_code))
 }
 
 pub(crate) fn verify_expected_student_id(
@@ -304,42 +356,20 @@ pub(crate) fn verify_expected_student_id(
 
 pub async fn fetch_bachelor_schedule(
     client: &reqwest::Client,
-    pin_failure: &PinFailureSlot,
-    creds: &SecretCredentials,
+    policy_failure: &TlsPolicyFailureSlot,
+    creds: Option<&SecretCredentials>,
     visitor_id: &str,
     expected_student_id: Option<&str>,
     pending_sms: &mut Option<PendingSmsChallenge>,
 ) -> Result<TermSchedule, IwutError> {
-    cas_login_for_service(
+    let (student_id, term_code) = fetch_bachelor_home_user(
         client,
-        pin_failure,
+        policy_failure,
         creds,
         visitor_id,
-        BACHELOR_HOME_SERVICE,
         pending_sms,
     )
     .await?;
-
-    pin_failure.take();
-    let role_resp = client
-        .post(CHANGE_ROLE_URL)
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .send()
-        .await
-        .map_err(|e| map_reqwest_error(e, pin_failure, "changeAppRole.do"))?;
-    ensure_allowed_whut_url(role_resp.url().as_str())?;
-    if !role_resp.status().is_success() {
-        return Err(IwutError::Network {
-            detail: format!("changeAppRole.do returned HTTP {}", role_resp.status()),
-        });
-    }
-
-    let (student_id, term_code) = fetch_current_user(client, pin_failure).await?;
-    if student_id.is_empty() || term_code.is_empty() {
-        return Err(IwutError::Parse {
-            detail: "missing userId or xnxqdm in currentUser.do".into(),
-        });
-    }
     verify_expected_student_id(&student_id, expected_student_id)?;
 
     let kcb_json = send_whut_json(
@@ -347,7 +377,7 @@ pub async fn fetch_bachelor_schedule(
             .post(COURSE_LIST_URL)
             .header("X-Requested-With", "XMLHttpRequest")
             .form(&[("XH", student_id.as_str()), ("XNXQDM", term_code.as_str())]),
-        pin_failure,
+        policy_failure,
         "cxxskcb.do",
     )
     .await?;
@@ -358,7 +388,7 @@ pub async fn fetch_bachelor_schedule(
             detail: "missing cxxskcb.rows".into(),
         })?;
     let courses = parse_bachelor_course_rows(rows);
-    let term_start_date = fetch_term_start_date(client, pin_failure, &term_code).await?;
+    let term_start_date = fetch_term_start_date(client, policy_failure, &term_code).await?;
 
     Ok(TermSchedule {
         student_id,
@@ -370,7 +400,7 @@ pub async fn fetch_bachelor_schedule(
 
 async fn fetch_term_start_date(
     client: &reqwest::Client,
-    pin_failure: &PinFailureSlot,
+    policy_failure: &TlsPolicyFailureSlot,
     term_code: &str,
 ) -> Result<String, IwutError> {
     let parts: Vec<&str> = term_code.split('-').collect();
@@ -384,7 +414,7 @@ async fn fetch_term_start_date(
             .post(TERM_START_URL)
             .header("X-Requested-With", "XMLHttpRequest")
             .form(&[("XN", xn.as_str()), ("XQ", xq)]),
-        pin_failure,
+        policy_failure,
         "cxxljc.do",
     )
     .await
@@ -402,15 +432,15 @@ async fn fetch_term_start_date(
 
 pub async fn fetch_bachelor_grades(
     client: &reqwest::Client,
-    pin_failure: &PinFailureSlot,
-    creds: &SecretCredentials,
+    policy_failure: &TlsPolicyFailureSlot,
+    creds: Option<&SecretCredentials>,
     visitor_id: &str,
     expected_student_id: Option<&str>,
     pending_sms: &mut Option<PendingSmsChallenge>,
 ) -> Result<Vec<GradeItem>, IwutError> {
     cas_login_for_service(
         client,
-        pin_failure,
+        policy_failure,
         creds,
         visitor_id,
         GRADE_SERVICE,
@@ -419,7 +449,7 @@ pub async fn fetch_bachelor_grades(
     .await?;
 
     if expected_student_id.is_some_and(|s| !s.trim().is_empty()) {
-        let (student_id, _) = fetch_current_user(client, pin_failure).await?;
+        let (student_id, _) = fetch_current_user(client, policy_failure).await?;
         verify_expected_student_id(&student_id, expected_student_id)?;
     }
 
@@ -443,7 +473,7 @@ pub async fn fetch_bachelor_grades(
                     ("pageSize", "100"),
                     ("pageNumber", page_str.as_str()),
                 ]),
-            pin_failure,
+            policy_failure,
             "xscjcx.do",
         )
         .await?;
@@ -480,17 +510,52 @@ pub async fn fetch_bachelor_grades(
     Ok(parse_bachelor_grade_rows(&raw_rows))
 }
 
+async fn resolve_exam_term<F, Fut>(
+    term_code: &str,
+    fetch_current_term: F,
+) -> Result<String, IwutError>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<String, IwutError>>,
+{
+    let trimmed = term_code.trim();
+    if trimmed.is_empty() {
+        let current = fetch_current_term().await?;
+        if current.is_empty() {
+            return Err(IwutError::Parse {
+                detail: "missing xnxqdm in currentUser.do".into(),
+            });
+        }
+        Ok(current)
+    } else {
+        Ok(trimmed.to_string())
+    }
+}
+
 pub async fn fetch_bachelor_exams(
     client: &reqwest::Client,
-    pin_failure: &PinFailureSlot,
-    creds: &SecretCredentials,
+    policy_failure: &TlsPolicyFailureSlot,
+    creds: Option<&SecretCredentials>,
     visitor_id: &str,
     term_code: &str,
     pending_sms: &mut Option<PendingSmsChallenge>,
 ) -> Result<Vec<ExamItem>, IwutError> {
+    let resolved_term = resolve_exam_term(term_code, || async {
+        let (_, current_term) = fetch_bachelor_home_user(
+            client,
+            policy_failure,
+            creds,
+            visitor_id,
+            pending_sms,
+        )
+        .await?;
+        Ok(current_term)
+    })
+    .await?;
+
     cas_login_for_service(
         client,
-        pin_failure,
+        policy_failure,
         creds,
         visitor_id,
         EXAM_SERVICE,
@@ -502,8 +567,8 @@ pub async fn fetch_bachelor_exams(
         client
             .post(EXAM_LIST_URL)
             .header("X-Requested-With", "XMLHttpRequest")
-            .form(&[("XNXQDM", term_code)]),
-        pin_failure,
+            .form(&[("XNXQDM", resolved_term.as_str())]),
+        policy_failure,
         "queryMyExamArrangeMent.do",
     )
     .await?;
@@ -753,5 +818,68 @@ mod tests {
         );
         assert_eq!(grades[1].grade_point, Some(3.5));
         assert_eq!(grades[2].grade_point, None);
+    }
+
+    #[test]
+    fn test_bachelor_exam_ids_do_not_collide_between_arranged_and_unarranged() {
+        let resp = json!({
+            "arranged": [
+                {
+                    "KCH": "CS101",
+                    "KCM": "操作系统",
+                    "KXH": "",
+                    "KSZT": "正常",
+                    "KSSJMS": "2026-06-20 09:00-11:00",
+                    "JASMC": "鉴主101",
+                    "ZWH": "12",
+                    "SKJS": "张老师",
+                    "KSSM": "闭卷"
+                }
+            ],
+            "notArranged": [
+                {
+                    "KCH": "CS101",
+                    "KCM": "操作系统",
+                    "SKJS": "张老师"
+                }
+            ]
+        });
+
+        let exams = parse_bachelor_exam_response(&resp).expect("parse bachelor exams");
+        assert_eq!(exams.len(), 2);
+        assert!(exams[0].arranged);
+        assert!(!exams[1].arranged);
+        assert_eq!(exams[0].id, "arr-CS101-操作系统-0");
+        assert_eq!(exams[1].id, "unarr-CS101-操作系统-0");
+        assert_ne!(exams[0].id, exams[1].id);
+    }
+
+    #[tokio::test]
+    async fn test_bachelor_exam_term_resolution_auto_fetches_when_blank() {
+        let user_json = json!({
+            "datas": {
+                "userId": "2023123456",
+                "welcomeInfo": { "xnxqdm": "2025-2026-2" }
+            }
+        });
+        assert_eq!(
+            parse_current_user_json(&user_json),
+            ("2023123456".into(), "2025-2026-2".into())
+        );
+
+        let auto_term = resolve_exam_term("   ", || async { Ok("2025-2026-2".into()) })
+            .await
+            .expect("blank term should auto-resolve");
+        assert_eq!(auto_term, "2025-2026-2");
+
+        let explicit_term = resolve_exam_term(" 2025-2026-1 ", || async {
+            panic!("explicit term must not fetch current term")
+        })
+        .await
+        .expect("explicit term should be trimmed and reused");
+        assert_eq!(explicit_term, "2025-2026-1");
+
+        let empty_resolved = resolve_exam_term("", || async { Ok(String::new()) }).await;
+        assert!(matches!(empty_resolved, Err(IwutError::Parse { .. })));
     }
 }

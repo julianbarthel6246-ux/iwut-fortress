@@ -22,4 +22,12 @@ abstract class BaseScheduleWidgetReceiver : GlanceAppWidgetReceiver() {
             }
         }
     }
+
+    override fun onDisabled(context: Context) {
+        super.onDisabled(context)
+        val appContext = context.applicationContext
+        if (!WidgetAlarmReceiver.hasAnyActiveWidgets(appContext)) {
+            WidgetAlarmReceiver.cancelAlarm(appContext)
+        }
+    }
 }

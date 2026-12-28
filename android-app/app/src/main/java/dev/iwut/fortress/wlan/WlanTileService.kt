@@ -2,6 +2,7 @@ package dev.iwut.fortress.wlan
 
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import dev.iwut.fortress.FortressApp
 import dev.iwut.fortress.security.StrongBoxVault
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,8 +34,9 @@ class WlanTileService : TileService() {
     override fun onClick() {
         super.onClick()
         val appContext = applicationContext
+        val vault = (appContext as? FortressApp)?.vault ?: StrongBoxVault(appContext)
         val trigger = {
-            WlanLoginRunner.launchConnect(appContext, StrongBoxVault(appContext), showToast = false)
+            WlanLoginRunner.launchConnect(appContext, vault, showToast = false)
         }
         if (isLocked) {
             unlockAndRun(trigger)

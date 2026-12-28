@@ -268,6 +268,10 @@ object CalendarSyncManager {
         failedLocal.isEmpty() && remainingExternal.isEmpty()
     }
 
+    fun clearPreferencesOnly(context: Context) = synchronized(lock) {
+        prefs(context.applicationContext).edit(commit = true) { clear() }
+    }
+
     private data class EventSpec(
         val title: String,
         val location: String?,

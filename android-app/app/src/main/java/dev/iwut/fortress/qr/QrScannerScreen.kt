@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -14,6 +15,8 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -99,6 +102,8 @@ fun QrScannerScreen(
     val disposed = remember { AtomicBoolean(false) }
     var boundProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
 
+    BackHandler(onBack = onClose)
+
     DisposableEffect(Unit) {
         onDispose {
             disposed.set(true)
@@ -108,7 +113,17 @@ fun QrScannerScreen(
         }
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    Surface(
+        modifier = modifier
+            .fillMaxSize()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            ),
+        color = MaterialTheme.colorScheme.background,
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
         if (hasCameraPermission) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
@@ -241,6 +256,7 @@ fun QrScannerScreen(
                     }
                 }
             }
+        }
         }
     }
 }

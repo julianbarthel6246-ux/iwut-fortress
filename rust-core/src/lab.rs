@@ -10,46 +10,61 @@ use crate::time::{
     map_13_to_16_section, parse_hhmm_minutes, parse_ymd_days, section_range_from_time_range,
     MAX_WEEK,
 };
-use crate::tls::{send_whut_json, PinFailureSlot};
+use crate::tls::{send_whut_json, TlsPolicyFailureSlot};
 
 const LAB_API_BASE: &str = "https://syjx.whut.edu.cn/api/minipro";
 
 static LAB_TIME_RE: OnceLock<Regex> = OnceLock::new();
 
-async fn lab_request(
-    req: reqwest::RequestBuilder,
-    pin_failure: &PinFailureSlot,
+fn check_lab_response(
+    mut resp: Value,
     label: &str,
     invalid_creds_on_reject: bool,
 ) -> Result<Value, IwutError> {
-    let mut resp = send_whut_json(
-        req.header("X-Requested-With", "XMLHttpRequest"),
-        pin_failure,
-        label,
-    )
-    .await?;
     if resp["status"].as_str() != Some("success") || resp["code"].as_i64() != Some(200) {
+        let message = resp["message"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         if invalid_creds_on_reject {
+            if let Some(msg) = message {
+                if msg.contains("验证码") || msg.to_ascii_lowercase().contains("captcha") {
+                    return Err(IwutError::Parse {
+                        detail: msg.to_string(),
+                    });
+                }
+            }
             return Err(IwutError::InvalidCredentials);
         }
         return Err(IwutError::Network {
-            detail: resp["message"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .unwrap_or(label)
-                .to_string(),
+            detail: message.unwrap_or(label).to_string(),
         });
     }
     Ok(resp["data"].take())
 }
 
+async fn lab_request(
+    req: reqwest::RequestBuilder,
+    policy_failure: &TlsPolicyFailureSlot,
+    label: &str,
+    invalid_creds_on_reject: bool,
+) -> Result<Value, IwutError> {
+    let resp = send_whut_json(
+        req.header("X-Requested-With", "XMLHttpRequest"),
+        policy_failure,
+        label,
+    )
+    .await?;
+    check_lab_response(resp, label, invalid_creds_on_reject)
+}
+
 pub async fn fetch_lab_captcha(
     client: &reqwest::Client,
-    pin_failure: &PinFailureSlot,
+    policy_failure: &TlsPolicyFailureSlot,
 ) -> Result<LabCaptcha, IwutError> {
     let data = lab_request(
         client.get(format!("{LAB_API_BASE}/captcha")),
-        pin_failure,
+        policy_failure,
         "lab captcha",
         false,
     )
@@ -62,7 +77,7 @@ pub async fn fetch_lab_captcha(
 
 pub async fn fetch_lab_courses(
     client: &reqwest::Client,
-    pin_failure: &PinFailureSlot,
+    policy_failure: &TlsPolicyFailureSlot,
     creds: &SecretCredentials,
     captcha_key: &str,
     captcha_code: &str,
@@ -76,7 +91,7 @@ pub async fn fetch_lab_courses(
             "captcha": captcha_code,
             "captcha_key": captcha_key,
         })),
-        pin_failure,
+        policy_failure,
         "lab login",
         true,
     )
@@ -97,7 +112,7 @@ pub async fn fetch_lab_courses(
             .post(format!("{LAB_API_BASE}/term_list"))
             .header("Authorization", auth_header.as_str())
             .json(&json!({})),
-        pin_failure,
+        policy_failure,
         "lab term_list",
         false,
     )
@@ -116,7 +131,7 @@ pub async fn fetch_lab_courses(
             .post(format!("{LAB_API_BASE}/student/experimental_projects_list"))
             .header("Authorization", auth_header.as_str())
             .json(&json!({ "term_id": active_term_id, "check_status": 0 })),
-        pin_failure,
+        policy_failure,
         "lab experimental_projects_list",
         false,
     )
@@ -227,6 +242,9 @@ fn parse_lab_class_time(
     let day = ((date_days + 3).rem_euclid(7) + 1) as u8;
     let start_min = parse_hhmm_minutes(&caps[3])?;
     let end_min = parse_hhmm_minutes(&caps[4])?;
+    if end_min <= start_min {
+        return None;
+    }
 
     let labels: Vec<&str> = caps.get(2)?.as_str().trim().split('-').collect();
     let label_range = match (labels.first(), labels.last()) {
@@ -319,5 +337,36 @@ mod tests {
         assert_eq!(courses[1].section_end, 3);
         assert_eq!(courses[1].start_time.as_deref(), Some("08:00"));
         assert_eq!(courses[1].end_time.as_deref(), Some("10:40"));
+    }
+
+    #[test]
+    fn test_lab_login_captcha_error_clarity_and_inverted_time_rejection() {
+        let captcha_cn = json!({ "status": "error", "code": 400, "message": "验证码错误" });
+        assert!(matches!(
+            check_lab_response(captcha_cn, "lab login", true),
+            Err(IwutError::Parse { ref detail }) if detail == "验证码错误"
+        ));
+
+        let captcha_en = json!({ "status": "error", "code": 400, "message": "Invalid Captcha" });
+        assert!(matches!(
+            check_lab_response(captcha_en, "lab login", true),
+            Err(IwutError::Parse { ref detail }) if detail == "Invalid Captcha"
+        ));
+
+        let bad_pw = json!({ "status": "error", "code": 401, "message": "用户名或密码错误" });
+        assert!(matches!(
+            check_lab_response(bad_pw, "lab login", true),
+            Err(IwutError::InvalidCredentials)
+        ));
+
+        // Inverted or zero-duration times must be rejected even when section labels are valid.
+        assert_eq!(
+            parse_lab_class_time("2026-03-05 第6节-第9节(17:30-14:00)", "2026-03-02"),
+            None
+        );
+        assert_eq!(
+            parse_lab_class_time("2026-03-05 第6节-第9节(14:00-14:00)", "2026-03-02"),
+            None
+        );
     }
 }

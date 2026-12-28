@@ -12,8 +12,11 @@ import dev.iwut.fortress.data.CampusRepository
 import dev.iwut.fortress.data.CourseEntity
 import dev.iwut.fortress.data.CourseSource
 import dev.iwut.fortress.data.EncryptedDatabase
+import dev.iwut.fortress.data.ExamEntity
+import dev.iwut.fortress.data.GradeEntity
 import dev.iwut.fortress.data.UserProfileEntity
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -31,6 +34,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import uniffi.iwut_core.AcademicSystem
 import uniffi.iwut_core.CourseChangeNotice
 import uniffi.iwut_core.CourseItem
 import uniffi.iwut_core.ExamItem
@@ -613,6 +617,286 @@ class SecurityAndDatabaseTest {
         )
     }
 
+    @Test
+    fun test_deleted_bio_key_throws_biometric_invalidated_and_corrupt_slot_throws_decryption_error() {
+        val initialRev = vault.revision.value
+        vault.saveSecret(StrongBoxVault.SLOT_CAS_USER, "20230001".toByteArray(Charsets.UTF_8))
+        vault.saveSecret(StrongBoxVault.SLOT_CAS_PASS, "secret".toByteArray(Charsets.UTF_8))
+        val kek = vault.enableBiometricLock()
+        assertTrue(vault.revision.value > initialRev)
+
+        // Simulate OS deleting bio_key when biometrics / screen-lock are removed
+        keyProvider.deleteKey(StrongBoxVault.BIO_KEY_ALIAS)
+        assertNull(keyProvider.getExistingKey(StrongBoxVault.BIO_KEY_ALIAS))
+
+        try {
+            vault.prepareTier2UnwrapCipher()
+            fail("Expected VaultBiometricInvalidatedException when bio_key is deleted")
+        } catch (_: VaultBiometricInvalidatedException) {
+            // Expected — must open non-destructive recovery screen instead of permanent lockout
+        }
+
+        try {
+            vault.unlockSessionKek()
+            fail("Expected VaultBiometricInvalidatedException on unlockSessionKek when bio_key is deleted")
+        } catch (_: VaultBiometricInvalidatedException) {
+            // Expected
+        }
+
+        // Corrupt slot missing iv / bad base64 must wrap into VaultDecryptionException
+        val prefs = context.getSharedPreferences(StrongBoxVault.PREFS_NAME, Context.MODE_PRIVATE)
+        check(prefs.edit().putString(StrongBoxVault.SLOT_CAS_PASS, """{"tier":2}""").commit())
+        try {
+            vault.loadSecret(StrongBoxVault.SLOT_CAS_PASS, sessionKek = kek)
+            fail("Expected VaultDecryptionException on missing iv/ct")
+        } catch (_: VaultDecryptionException) {
+            // Expected
+        }
+
+        check(prefs.edit().putString(StrongBoxVault.SLOT_WLAN_PASS, """{"tier":1,"iv":"%%%bad%%%","ct":"%%%"}""").commit())
+        try {
+            vault.loadSecret(StrongBoxVault.SLOT_WLAN_PASS)
+            fail("Expected VaultDecryptionException on corrupt Base64")
+        } catch (_: VaultDecryptionException) {
+            // Expected
+        }
+    }
+
+    @Test
+    fun test_cross_account_bind_wipes_old_student_data_and_save_cas_clears_session() = runTest {
+        val db = Room.inMemoryDatabaseBuilder(context, EncryptedDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        inMemoryDb = db
+        val dao = db.campusDao()
+
+        val fakeBridge = FakeCampusBridge().apply {
+            nextProfile = StudentProfile(
+                studentId = "20249999",
+                name = "新同学",
+                cardId = "20002",
+                college = "自动化学院",
+                eduLevel = "硕士",
+                academicSystem = AcademicSystem.MASTER,
+            )
+        }
+        val lockManager = SessionLockManager(vault = vault, scope = this)
+        val repo = CampusRepository(
+            db = db,
+            vault = vault,
+            sessionLock = lockManager,
+            bridge = fakeBridge,
+            clockMs = { 1_700_000_000_000L },
+        )
+        repo.ensureDefaults()
+
+        // Seed Student A data across all tables
+        dao.upsertProfile(
+            UserProfileEntity(
+                studentId = "20230001",
+                name = "旧同学",
+                cardId = "10001",
+                college = "计算机学院",
+                eduLevel = "本科",
+                academicSystem = AcademicSystem.BACHELOR.name,
+                termCode = "2025-2026-2",
+                termStartDate = "2026-03-02",
+                lastSyncedAt = 100L,
+            ),
+        )
+        dao.insertCourses(
+            listOf(
+                CourseEntity(
+                    name = "旧教务课",
+                    room = "鉴主101",
+                    teacher = "张老师",
+                    dayOfWeek = 1,
+                    sectionStart = 1,
+                    sectionEnd = 2,
+                    weekStart = 1,
+                    weekEnd = 16,
+                    source = CourseSource.IMPORTED,
+                ),
+                CourseEntity(
+                    name = "旧实验课",
+                    room = "理学院301",
+                    teacher = "李老师",
+                    dayOfWeek = 2,
+                    sectionStart = 3,
+                    sectionEnd = 4,
+                    weekStart = 1,
+                    weekEnd = 8,
+                    source = CourseSource.LAB,
+                ),
+                CourseEntity(
+                    name = "手动自习",
+                    room = "图书馆",
+                    teacher = "自己",
+                    dayOfWeek = 5,
+                    sectionStart = 1,
+                    sectionEnd = 2,
+                    weekStart = 1,
+                    weekEnd = 16,
+                    source = CourseSource.MANUAL,
+                ),
+            ),
+        )
+        dao.replaceAllGrades(
+            listOf(
+                GradeEntity(
+                    id = "g-1",
+                    term = "2025-2026-1",
+                    courseName = "高数",
+                    courseCode = "MATH101",
+                    courseNature = "必修",
+                    totalScore = "95",
+                    credits = "5.0",
+                    gradePoint = 4.5,
+                    retakeLabel = "",
+                ),
+            ),
+        )
+        dao.replaceAllExams(
+            listOf(
+                ExamEntity(
+                    id = "ex-1",
+                    courseName = "高数",
+                    courseCode = "MATH101",
+                    sequence = "1",
+                    rawStatus = "0",
+                    date = "2026-06-20",
+                    startTime = "09:00",
+                    endTime = "11:00",
+                    startAt = "2026-06-20T09:00:00+08:00",
+                    endAt = "2026-06-20T11:00:00+08:00",
+                    location = "鉴主101",
+                    seat = "10",
+                    teacher = "张老师",
+                    description = "",
+                    arranged = true,
+                ),
+            ),
+        )
+        dao.insertNotifications(
+            listOf(
+                AcademicNotificationEntity(
+                    id = "n-1",
+                    kind = "course_change",
+                    courseName = "高数",
+                    summary = "调课通知",
+                    detailJson = "[]",
+                    createdAtMs = 123L,
+                ),
+            ),
+        )
+
+        // Saving new CAS credentials must clear Rust session and mark rebind needed
+        repo.saveCasCredentials(
+            "20249999".toByteArray(Charsets.UTF_8),
+            "newpass".toByteArray(Charsets.UTF_8),
+        )
+        assertEquals(1, fakeBridge.clearSessionCount)
+        assertTrue(repo.needsProfileRebind())
+
+        // Binding Student B must wipe Student A's imported/lab courses, grades, exams, notifications & term info
+        val bound = repo.bindProfileFromVault()
+        assertEquals("20249999", bound.studentId)
+        assertEquals("", bound.termCode)
+        assertEquals("", bound.termStartDate)
+        assertFalse(repo.needsProfileRebind())
+
+        val remainingCourses = dao.getAllCourses()
+        assertEquals(1, remainingCourses.size)
+        assertEquals("手动自习", remainingCourses.first().name)
+        assertEquals(CourseSource.MANUAL, remainingCourses.first().source)
+        assertTrue(dao.getAllExams().isEmpty())
+        assertTrue(dao.getAllNotifications().isEmpty())
+        assertTrue(dao.observeGrades().first().isEmpty())
+        assertEquals(0, fakeBridge.strictPinningCalls.size)
+        val settings = repo.getSettings()
+        repo.updateSettings(settings.copy(showMiddaySections = true))
+        assertEquals(0, fakeBridge.strictPinningCalls.size)
+    }
+
+    @Test
+    fun test_sync_lab_courses_rejects_blank_term_start_without_wiping_existing_labs() = runTest {
+        val db = Room.inMemoryDatabaseBuilder(context, EncryptedDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        inMemoryDb = db
+        val dao = db.campusDao()
+
+        val fakeBridge = FakeCampusBridge()
+        val lockManager = SessionLockManager(vault = vault, scope = this)
+        val repo = CampusRepository(
+            db = db,
+            vault = vault,
+            sessionLock = lockManager,
+            bridge = fakeBridge,
+        )
+        repo.ensureDefaults()
+        repo.saveLabCredentials(
+            "lab_u".toByteArray(Charsets.UTF_8),
+            "lab_p".toByteArray(Charsets.UTF_8),
+        )
+        dao.upsertProfile(
+            UserProfileEntity(
+                studentId = "20230001",
+                name = "测试",
+                cardId = "10001",
+                college = "计算机学院",
+                eduLevel = "本科",
+                academicSystem = AcademicSystem.BACHELOR.name,
+                termCode = "",
+                termStartDate = "",
+                lastSyncedAt = 100L,
+            ),
+        )
+        dao.insertCourses(
+            listOf(
+                CourseEntity(
+                    name = "已有实验课",
+                    room = "实验楼101",
+                    teacher = "王老师",
+                    dayOfWeek = 3,
+                    sectionStart = 8,
+                    sectionEnd = 10,
+                    weekStart = 2,
+                    weekEnd = 2,
+                    source = CourseSource.LAB,
+                ),
+            ),
+        )
+
+        try {
+            repo.syncLabCourses(captchaKey = "k", captchaCode = "1234")
+            fail("Expected IllegalStateException when termStartDate is blank")
+        } catch (e: IllegalStateException) {
+            assertEquals("请先同步教务课表以获取本学期开学日期", e.message)
+        }
+
+        // Existing lab course must remain untouched and bridge must not be called
+        assertEquals(0, fakeBridge.fetchLabCoursesCount)
+        val coursesAfter = dao.getAllCourses()
+        assertEquals(1, coursesAfter.size)
+        assertEquals("已有实验课", coursesAfter.first().name)
+    }
+
+    @Test
+    fun test_session_lock_wipe_kek_silently_zeroes_kek_without_entering_locked_state() = runTest {
+        val lockManager = SessionLockManager(vault = vault, scope = this)
+        val kek = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        lockManager.unlock(kek)
+        lockManager.onBackground()
+        assertNotNull(lockManager.currentTimerJob())
+
+        lockManager.wipeKekSilently()
+
+        assertTrue(kek.all { it == 0.toByte() })
+        assertNull(lockManager.currentTimerJob())
+        assertEquals(LockState.Unlocked, lockManager.lockState.value)
+    }
+
     private class FakeHardwareKeyProvider(
         private val simulateStrongBoxUnavailable: Boolean = false,
     ) : HardwareKeyProvider {
@@ -653,7 +937,11 @@ class SecurityAndDatabaseTest {
             if (invalidated.contains(alias)) {
                 throw KeyPermanentlyInvalidatedException("Biometric enrollment changed")
             }
-            val key = keys[alias] ?: throw IllegalStateException("Key '$alias' not found")
+            val key = keys[alias] ?: if (isTier2) {
+                throw VaultBiometricInvalidatedException()
+            } else {
+                throw IllegalStateException("Key '$alias' not found")
+            }
             return Cipher.getInstance("AES/GCM/NoPadding").apply {
                 init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
             }
@@ -683,11 +971,17 @@ class SecurityAndDatabaseTest {
     private class FakeCampusBridge : CampusProtocolBridge {
         var nextNotices: List<CourseChangeNotice> = emptyList()
         var diffError: Throwable? = null
+        var nextProfile: StudentProfile? = null
+        var clearSessionCount: Int = 0
+        var fetchLabCoursesCount: Int = 0
+        val strictPinningCalls: MutableList<Boolean> = mutableListOf()
 
         override suspend fun bindProfile(username: ByteArray, password: ByteArray): StudentProfile =
-            error("unused")
+            nextProfile ?: error("unused")
 
-        override suspend fun clearSession() = Unit
+        override suspend fun clearSession() {
+            clearSessionCount += 1
+        }
 
         override suspend fun fetchBachelorSchedule(
             username: ByteArray,
@@ -727,7 +1021,10 @@ class SecurityAndDatabaseTest {
             captchaKey: String,
             captchaCode: String,
             termStartDate: String,
-        ): List<CourseItem> = error("unused")
+        ): List<CourseItem> {
+            fetchLabCoursesCount += 1
+            return emptyList()
+        }
 
         override suspend fun submitCasSmsCode(code: String, allowRoot404: Boolean) = Unit
 
@@ -742,7 +1039,9 @@ class SecurityAndDatabaseTest {
             account: String?,
         ) = Unit
 
-        override suspend fun setStrictPinning(enabled: Boolean) = Unit
+        override suspend fun setStrictPinning(enabled: Boolean) {
+            strictPinningCalls += enabled
+        }
 
         override fun dedupeCourses(courses: List<CourseItem>): List<CourseItem> = courses
 

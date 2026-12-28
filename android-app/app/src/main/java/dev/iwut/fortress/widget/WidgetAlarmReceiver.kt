@@ -2,7 +2,9 @@ package dev.iwut.fortress.widget
 
 import android.app.AlarmManager
 import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import androidx.glance.appwidget.updateAll
@@ -47,8 +49,25 @@ class WidgetAlarmReceiver : BroadcastReceiver() {
             runCatchingCancellable { ScheduleMediumWidget().updateAll(appContext) }
         }
 
+        fun hasAnyActiveWidgets(context: Context): Boolean {
+            val appContext = context.applicationContext
+            val manager = AppWidgetManager.getInstance(appContext) ?: return false
+            val smallIds = manager.getAppWidgetIds(
+                ComponentName(appContext, ScheduleSmallWidgetReceiver::class.java),
+            )
+            if (smallIds.isNotEmpty()) return true
+            val mediumIds = manager.getAppWidgetIds(
+                ComponentName(appContext, ScheduleMediumWidgetReceiver::class.java),
+            )
+            return mediumIds.isNotEmpty()
+        }
+
         suspend fun updateWidgetsAndSchedule(context: Context) {
             val appContext = context.applicationContext
+            if (!hasAnyActiveWidgets(appContext)) {
+                cancelAlarm(appContext)
+                return
+            }
             val snapshot = ScheduleWidgetData.loadSnapshot(appContext)
             runCatchingCancellable { ScheduleSmallWidget().updateAll(appContext) }
             runCatchingCancellable { ScheduleMediumWidget().updateAll(appContext) }
@@ -61,13 +80,18 @@ class WidgetAlarmReceiver : BroadcastReceiver() {
             termStart: String,
             nowMs: Long = System.currentTimeMillis(),
         ) {
+            val appContext = context.applicationContext
+            if (!hasAnyActiveWidgets(appContext)) {
+                cancelAlarm(appContext)
+                return
+            }
             val snapshot = ScheduleWidgetData.selectWidgetSnapshot(
                 courses = courses,
                 termStart = termStart,
                 nowMs = nowMs,
                 privacyMasked = false,
             )
-            scheduleAlarmAt(context.applicationContext, snapshot.nextRefreshEpochMs)
+            scheduleAlarmAt(appContext, snapshot.nextRefreshEpochMs)
         }
 
         fun cancelAlarm(context: Context) {

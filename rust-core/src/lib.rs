@@ -18,7 +18,7 @@ use models::{
     CourseChangeNotice, CourseItem, ExamItem, GradeItem, GradeSummary, IwutError, LabCaptcha,
     SharePayload, SharedPalettePayload, StudentProfile, TermSchedule,
 };
-use tls::{build_wut_http_client_with_jar, PinFailureSlot};
+use tls::{build_wut_http_client_with_jar, TlsPolicyFailureSlot};
 use tokio::sync::Mutex;
 
 uniffi::setup_scaffolding!();
@@ -26,7 +26,7 @@ uniffi::setup_scaffolding!();
 struct SessionInner {
     client: reqwest::Client,
     jar: Arc<reqwest::cookie::Jar>,
-    pin_failure: Arc<PinFailureSlot>,
+    policy_failure: Arc<TlsPolicyFailureSlot>,
     strict_pinning: bool,
     visitor_id: String,
     pending_sms: Option<PendingSmsChallenge>,
@@ -34,12 +34,13 @@ struct SessionInner {
 
 impl SessionInner {
     fn new(visitor_id: String, strict_pinning: bool) -> Result<Self, IwutError> {
-        let pin_failure = Arc::new(PinFailureSlot::default());
-        let (client, jar) = build_wut_http_client_with_jar(strict_pinning, Arc::clone(&pin_failure))?;
+        let policy_failure = Arc::new(TlsPolicyFailureSlot::default());
+        let (client, jar) =
+            build_wut_http_client_with_jar(strict_pinning, Arc::clone(&policy_failure))?;
         Ok(Self {
             client,
             jar,
-            pin_failure,
+            policy_failure,
             strict_pinning,
             visitor_id,
             pending_sms: None,
@@ -51,6 +52,17 @@ impl SessionInner {
         next.visitor_id = std::mem::take(&mut self.visitor_id);
         *self = next;
         Ok(())
+    }
+}
+
+fn optional_credentials(
+    username: Vec<u8>,
+    password: Vec<u8>,
+) -> Result<Option<SecretCredentials>, IwutError> {
+    if username.is_empty() && password.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(SecretCredentials::from_bytes(username, password)?))
     }
 }
 
@@ -85,6 +97,9 @@ impl IwutSession {
 
     pub async fn set_strict_pinning(&self, enabled: bool) -> Result<(), IwutError> {
         let mut inner = self.inner.lock().await;
+        if inner.strict_pinning == enabled {
+            return Ok(());
+        }
         inner.reset(enabled)
     }
 
@@ -99,16 +114,23 @@ impl IwutSession {
         username: Vec<u8>,
         password: Vec<u8>,
     ) -> Result<StudentProfile, IwutError> {
-        let creds = SecretCredentials::from_bytes(username, password)?;
+        let creds = optional_credentials(username, password)?;
         let mut guard = self.inner.lock().await;
         let SessionInner {
             client,
-            pin_failure,
+            policy_failure,
             visitor_id,
             pending_sms,
             ..
         } = &mut *guard;
-        talent::fetch_student_profile(client, pin_failure, &creds, visitor_id, pending_sms).await
+        talent::fetch_student_profile(
+            client,
+            policy_failure,
+            creds.as_ref(),
+            visitor_id,
+            pending_sms,
+        )
+        .await
     }
 
     pub async fn fetch_bachelor_schedule(
@@ -117,19 +139,19 @@ impl IwutSession {
         password: Vec<u8>,
         expected_student_id: Option<String>,
     ) -> Result<TermSchedule, IwutError> {
-        let creds = SecretCredentials::from_bytes(username, password)?;
+        let creds = optional_credentials(username, password)?;
         let mut guard = self.inner.lock().await;
         let SessionInner {
             client,
-            pin_failure,
+            policy_failure,
             visitor_id,
             pending_sms,
             ..
         } = &mut *guard;
         jwxt::fetch_bachelor_schedule(
             client,
-            pin_failure,
-            &creds,
+            policy_failure,
+            creds.as_ref(),
             visitor_id,
             expected_student_id.as_deref(),
             pending_sms,
@@ -143,12 +165,12 @@ impl IwutSession {
         password: Vec<u8>,
         expected_student_id: Option<String>,
     ) -> Result<TermSchedule, IwutError> {
-        let creds = SecretCredentials::from_bytes(username, password)?;
+        let creds = optional_credentials(username, password)?;
         let mut guard = self.inner.lock().await;
         let SessionInner {
             client,
             jar,
-            pin_failure,
+            policy_failure,
             visitor_id,
             pending_sms,
             ..
@@ -156,8 +178,8 @@ impl IwutSession {
         yjsgl::fetch_master_schedule(
             client,
             jar,
-            pin_failure,
-            &creds,
+            policy_failure,
+            creds.as_ref(),
             visitor_id,
             expected_student_id.as_deref(),
             pending_sms,
@@ -171,19 +193,19 @@ impl IwutSession {
         password: Vec<u8>,
         expected_student_id: Option<String>,
     ) -> Result<Vec<GradeItem>, IwutError> {
-        let creds = SecretCredentials::from_bytes(username, password)?;
+        let creds = optional_credentials(username, password)?;
         let mut guard = self.inner.lock().await;
         let SessionInner {
             client,
-            pin_failure,
+            policy_failure,
             visitor_id,
             pending_sms,
             ..
         } = &mut *guard;
         jwxt::fetch_bachelor_grades(
             client,
-            pin_failure,
-            &creds,
+            policy_failure,
+            creds.as_ref(),
             visitor_id,
             expected_student_id.as_deref(),
             pending_sms,
@@ -197,19 +219,19 @@ impl IwutSession {
         password: Vec<u8>,
         term_code: String,
     ) -> Result<Vec<ExamItem>, IwutError> {
-        let creds = SecretCredentials::from_bytes(username, password)?;
+        let creds = optional_credentials(username, password)?;
         let mut guard = self.inner.lock().await;
         let SessionInner {
             client,
-            pin_failure,
+            policy_failure,
             visitor_id,
             pending_sms,
             ..
         } = &mut *guard;
         jwxt::fetch_bachelor_exams(
             client,
-            pin_failure,
-            &creds,
+            policy_failure,
+            creds.as_ref(),
             visitor_id,
             &term_code,
             pending_sms,
@@ -223,12 +245,12 @@ impl IwutSession {
         password: Vec<u8>,
         expected_student_id: Option<String>,
     ) -> Result<Vec<ExamItem>, IwutError> {
-        let creds = SecretCredentials::from_bytes(username, password)?;
+        let creds = optional_credentials(username, password)?;
         let mut guard = self.inner.lock().await;
         let SessionInner {
             client,
             jar,
-            pin_failure,
+            policy_failure,
             visitor_id,
             pending_sms,
             ..
@@ -236,8 +258,8 @@ impl IwutSession {
         yjsgl::fetch_master_exams(
             client,
             jar,
-            pin_failure,
-            &creds,
+            policy_failure,
+            creds.as_ref(),
             visitor_id,
             expected_student_id.as_deref(),
             pending_sms,
@@ -253,21 +275,21 @@ impl IwutSession {
         let mut guard = self.inner.lock().await;
         let SessionInner {
             client,
-            pin_failure,
+            policy_failure,
             pending_sms,
             ..
         } = &mut *guard;
-        cas::cas_submit_sms_code(client, pin_failure, &code, allow_root_404, pending_sms).await
+        cas::cas_submit_sms_code(client, policy_failure, &code, allow_root_404, pending_sms).await
     }
 
     pub async fn fetch_mobile_captcha(&self) -> Result<Vec<u8>, IwutError> {
         let guard = self.inner.lock().await;
-        cas::cas_fetch_mobile_captcha(&guard.client, &guard.pin_failure).await
+        cas::cas_fetch_mobile_captcha(&guard.client, &guard.policy_failure).await
     }
 
     pub async fn send_mobile_sms(&self, mobile: String, captcha: String) -> Result<(), IwutError> {
         let guard = self.inner.lock().await;
-        cas::cas_send_mobile_sms(&guard.client, &guard.pin_failure, &mobile, &captcha).await
+        cas::cas_send_mobile_sms(&guard.client, &guard.policy_failure, &mobile, &captcha).await
     }
 
     pub async fn login_mobile(
@@ -281,7 +303,7 @@ impl IwutSession {
         let guard = self.inner.lock().await;
         cas::cas_login_mobile(
             &guard.client,
-            &guard.pin_failure,
+            &guard.policy_failure,
             &mobile,
             &code,
             &service_url,
@@ -293,7 +315,7 @@ impl IwutSession {
 
     pub async fn fetch_lab_captcha(&self) -> Result<LabCaptcha, IwutError> {
         let guard = self.inner.lock().await;
-        lab::fetch_lab_captcha(&guard.client, &guard.pin_failure).await
+        lab::fetch_lab_captcha(&guard.client, &guard.policy_failure).await
     }
 
     pub async fn fetch_lab_courses(
@@ -308,7 +330,7 @@ impl IwutSession {
         let guard = self.inner.lock().await;
         lab::fetch_lab_courses(
             &guard.client,
-            &guard.pin_failure,
+            &guard.policy_failure,
             &creds,
             &captcha_key,
             &captcha_code,
@@ -360,4 +382,73 @@ pub fn encode_palette_share(palette: SharedPalettePayload) -> Result<String, Iwu
 #[uniffi::export]
 pub fn parse_share_envelope(raw: String) -> Result<SharePayload, IwutError> {
     share::parse_share_envelope(&raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reqwest::cookie::CookieStore;
+
+    #[test]
+    fn test_optional_credentials_accepts_empty_pair_and_validates_non_empty() {
+        assert!(optional_credentials(Vec::new(), Vec::new())
+            .expect("empty creds")
+            .is_none());
+        let some = optional_credentials(b"20230001".to_vec(), b"secret".to_vec())
+            .expect("non-empty creds")
+            .expect("must be Some");
+        assert_eq!(some.username, "20230001");
+        assert_eq!(some.password, "secret");
+        assert!(matches!(
+            optional_credentials(vec![0xff], Vec::new()),
+            Err(IwutError::Crypto { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_set_strict_pinning_noop_preserves_session_cookies_and_pending_sms() {
+        let session = IwutSession::new("vid-123".into(), true).expect("build session");
+        let cas_url = url::Url::parse("https://zhlgd.whut.edu.cn/tpass/login").expect("url");
+        let challenge = PendingSmsChallenge {
+            login_url: cas_url.to_string(),
+            sms_field_name: "PM1".into(),
+            hidden_fields: vec![("lt".into(), "LT-1".into())],
+            phone_tail: "8899".into(),
+            allow_root_404: true,
+        };
+
+        let jar_before = {
+            let mut inner = session.inner.lock().await;
+            inner.jar.add_cookie_str("CASTGC=TGT-keep", &cas_url);
+            inner.pending_sms = Some(challenge.clone());
+            Arc::clone(&inner.jar)
+        };
+
+        // Calling with unchanged strict_pinning must be a no-op.
+        session.set_strict_pinning(true).await.expect("noop update");
+        {
+            let inner = session.inner.lock().await;
+            assert!(Arc::ptr_eq(&jar_before, &inner.jar));
+            assert!(inner
+                .jar
+                .cookies(&cas_url)
+                .and_then(|v| v.to_str().ok().map(str::to_string))
+                .is_some_and(|c| c.contains("CASTGC=TGT-keep")));
+            assert_eq!(inner.pending_sms, Some(challenge));
+        }
+
+        // Changing strict_pinning resets client/jar/pending_sms while preserving visitor_id.
+        session
+            .set_strict_pinning(false)
+            .await
+            .expect("toggle pinning");
+        {
+            let inner = session.inner.lock().await;
+            assert!(!inner.strict_pinning);
+            assert!(!Arc::ptr_eq(&jar_before, &inner.jar));
+            assert!(inner.jar.cookies(&cas_url).is_none());
+            assert!(inner.pending_sms.is_none());
+            assert_eq!(inner.visitor_id, "vid-123");
+        }
+    }
 }

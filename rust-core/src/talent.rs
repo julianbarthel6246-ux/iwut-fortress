@@ -4,7 +4,7 @@ use serde_json::Value;
 use crate::cas::{cas_login_for_service_opts, value_to_trimmed_string, PendingSmsChallenge};
 use crate::crypto::SecretCredentials;
 use crate::models::{AcademicSystem, IwutError, StudentProfile};
-use crate::tls::{send_whut_json, send_whut_json_keep_pin, PinFailureSlot};
+use crate::tls::{send_whut_json, send_whut_json_keep_pin, TlsPolicyFailureSlot};
 
 pub const TALENT_ROOT_URL: &str = "https://talent.whut.edu.cn/";
 const LOGIN_USER_URL: &str =
@@ -143,13 +143,13 @@ pub fn parse_student_profile(
 
 async fn get_optional_json(
     client: &reqwest::Client,
-    pin_failure: &PinFailureSlot,
+    policy_failure: &TlsPolicyFailureSlot,
     url: &str,
     label: &str,
 ) -> Result<Option<Value>, IwutError> {
     match send_whut_json_keep_pin(
         client.get(url).header("Accept", "application/json"),
-        pin_failure,
+        policy_failure,
         label,
     )
     .await
@@ -164,14 +164,14 @@ async fn get_optional_json(
 
 pub async fn fetch_student_profile(
     client: &reqwest::Client,
-    pin_failure: &PinFailureSlot,
-    creds: &SecretCredentials,
+    policy_failure: &TlsPolicyFailureSlot,
+    creds: Option<&SecretCredentials>,
     visitor_id: &str,
     pending_sms: &mut Option<PendingSmsChallenge>,
 ) -> Result<StudentProfile, IwutError> {
     cas_login_for_service_opts(
         client,
-        pin_failure,
+        policy_failure,
         creds,
         visitor_id,
         TALENT_ROOT_URL,
@@ -182,7 +182,7 @@ pub async fn fetch_student_profile(
 
     let login_json = send_whut_json(
         client.get(LOGIN_USER_URL).header("Accept", "application/json"),
-        pin_failure,
+        policy_failure,
         "talent getLoginUserNew",
     )
     .await?;
@@ -191,17 +191,17 @@ pub async fn fetch_student_profile(
     let encoded_sn = utf8_percent_encode(&sn, NON_ALPHANUMERIC).to_string();
     let student_info_url = format!("{STUDENT_INFO_PREFIX}{encoded_sn}");
 
-    // Clear once before concurrent requests so no branch wipes another branch's pin failure.
-    pin_failure.take();
+    // Clear once before concurrent requests so no branch wipes another branch's policy failure.
+    policy_failure.take();
     let (student_res, colleges_res, edu_res) = tokio::join!(
         get_optional_json(
             client,
-            pin_failure,
+            policy_failure,
             &student_info_url,
             "findStudentInfoWechat",
         ),
-        get_optional_json(client, pin_failure, COLLEGES_URL, "getColleges"),
-        get_optional_json(client, pin_failure, EDU_DICT_URL, "getDictionByName"),
+        get_optional_json(client, policy_failure, COLLEGES_URL, "getColleges"),
+        get_optional_json(client, policy_failure, EDU_DICT_URL, "getDictionByName"),
     );
 
     let student_json = student_res?;
@@ -327,5 +327,34 @@ mod tests {
             parse_student_profile(&bad_login, None, None, None),
             Err(IwutError::Parse { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn test_optional_json_propagates_disallowed_host_and_pin_mismatch() {
+        use std::sync::Arc;
+        use crate::tls::build_wut_http_client_with_jar;
+
+        let slot = Arc::new(TlsPolicyFailureSlot::default());
+        let (client, _) = build_wut_http_client_with_jar(true, Arc::clone(&slot)).expect("client");
+
+        slot.record_disallowed_host("evil.example.com".into());
+        let disallowed = get_optional_json(&client, &slot, "http://talent.whut.edu.cn/x", "opt").await;
+        assert!(matches!(
+            disallowed,
+            Err(IwutError::DisallowedHost { ref host }) if host == "evil.example.com"
+        ));
+
+        slot.record_pin_mismatch("talent.whut.edu.cn".into());
+        let pin_err = get_optional_json(&client, &slot, "http://talent.whut.edu.cn/x", "opt").await;
+        assert!(matches!(
+            pin_err,
+            Err(IwutError::CertificatePinMismatch { ref host }) if host == "talent.whut.edu.cn"
+        ));
+
+        // Ordinary network error (no policy failure recorded) degrades cleanly to Ok(None).
+        let degraded = get_optional_json(&client, &slot, "http://talent.whut.edu.cn/x", "opt")
+            .await
+            .expect("ordinary network error should degrade to None");
+        assert!(degraded.is_none());
     }
 }

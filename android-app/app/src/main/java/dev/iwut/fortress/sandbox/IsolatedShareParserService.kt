@@ -23,6 +23,7 @@ class IsolatedShareParserService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        System.setProperty("jna.nounpack", "true")
         workerThread = HandlerThread("iwut-share-parser").apply { start() }
         val incomingHandler = object : Handler(workerThread.looper) {
             override fun handleMessage(msg: Message) {

@@ -468,6 +468,75 @@ class ScheduleViewModelTest {
         assertEquals("MASTER", updated?.academicSystem)
     }
 
+    @Test
+    fun test_invalid_cas_credentials_are_not_persisted_and_mobile_login_runs_closed_loop() = runTest {
+        val bridge = FakeCampusBridge().apply {
+            bindError = IwutException.InvalidCredentials()
+        }
+        val sessionLock = SessionLockManager(vault = vault, scope = this)
+        val repo = CampusRepository(
+            db = db,
+            vault = vault,
+            sessionLock = sessionLock,
+            bridge = bridge,
+        )
+        repo.ensureDefaults()
+
+        val viewModel = ScheduleViewModel(
+            repository = repo,
+            parseShare = { IsolatedShareResult.Error("unused") },
+        )
+        advanceUntilIdle()
+
+        // Invalid password must NOT persist CAS credentials into the vault
+        viewModel.syncAcademicSchedule(
+            usernameBytes = "20230001".toByteArray(Charsets.UTF_8),
+            passwordBytes = "wrong".toByteArray(Charsets.UTF_8),
+        )
+        awaitUntil { viewModel.uiState.value.syncState is SyncState.Error }
+        assertFalse(vault.hasSecret(StrongBoxVault.SLOT_CAS_USER))
+        assertFalse(vault.hasSecret(StrongBoxVault.SLOT_CAS_PASS))
+        assertFalse(viewModel.uiState.value.hasCasCredentials)
+
+        // Mobile SMS login without stored CAS credentials binds profile & syncs via empty-cred active session
+        bridge.bindError = null
+        bridge.nextScheduleCourses = listOf(
+            CourseItem(
+                name = "离散数学",
+                room = "鉴主205",
+                teacher = "刘老师",
+                dayOfWeek = 1u,
+                sectionStart = 1u,
+                sectionEnd = 2u,
+                weekStart = 1u,
+                weekEnd = 16u,
+                startTime = null,
+                endTime = null,
+                timeMode = "sections",
+                note = null,
+                seat = null,
+                source = CourseSource.IMPORTED,
+            ),
+        )
+        viewModel.startMobileAuth()
+        awaitUntil { viewModel.uiState.value.syncState is SyncState.MobileAuth }
+
+        viewModel.submitMobileLogin("13800138000", "123456")
+        awaitUntil { viewModel.uiState.value.syncState is SyncState.Success }
+
+        val success = viewModel.uiState.value.syncState as SyncState.Success
+        assertEquals("短信认证并同步成功，共 1 门课程", success.message)
+        assertTrue(success.closeSheet)
+        assertEquals(1, db.campusDao().getAllCourses().size)
+        assertEquals("20230001", db.campusDao().getProfile()?.studentId)
+
+        // Vault revision updates reflect immediately in ScheduleViewModel
+        vault.saveSecret(StrongBoxVault.SLOT_CAS_USER, "20230001".toByteArray(Charsets.UTF_8))
+        vault.saveSecret(StrongBoxVault.SLOT_CAS_PASS, "validpass".toByteArray(Charsets.UTF_8))
+        awaitUntil { viewModel.uiState.value.hasCasCredentials }
+        assertTrue(viewModel.uiState.value.hasCasCredentials)
+    }
+
     private fun awaitUntil(timeoutMs: Long = 5_000L, predicate: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
@@ -519,7 +588,9 @@ class ScheduleViewModelTest {
     }
 
     private class FakeCampusBridge : CampusProtocolBridge {
+        var bindError: Throwable? = null
         var scheduleError: Throwable? = null
+        var nextScheduleCourses: List<CourseItem> = emptyList()
         var nextLabCaptcha: LabCaptcha = LabCaptcha("k", "data:image/png;base64,")
         var nextProfile: StudentProfile = StudentProfile(
             studentId = "20230001",
@@ -534,6 +605,7 @@ class ScheduleViewModelTest {
 
         override suspend fun bindProfile(username: ByteArray, password: ByteArray): StudentProfile {
             bindProfileCallCount += 1
+            bindError?.let { throw it }
             return nextProfile
         }
 
@@ -545,7 +617,7 @@ class ScheduleViewModelTest {
             expectedStudentId: String?,
         ): TermSchedule {
             scheduleError?.let { throw it }
-            return TermSchedule(expectedStudentId ?: "20230001", "2025-2026-2", "2026-03-02", emptyList())
+            return TermSchedule(expectedStudentId ?: "20230001", "2025-2026-2", "2026-03-02", nextScheduleCourses)
         }
 
         override suspend fun fetchMasterSchedule(
@@ -555,7 +627,7 @@ class ScheduleViewModelTest {
         ): TermSchedule {
             fetchMasterScheduleCalled = true
             scheduleError?.let { throw it }
-            return TermSchedule(expectedStudentId ?: "20249999", "2025-2026-2", "2026-03-02", emptyList())
+            return TermSchedule(expectedStudentId ?: "20249999", "2025-2026-2", "2026-03-02", nextScheduleCourses)
         }
 
         override suspend fun fetchBachelorGrades(

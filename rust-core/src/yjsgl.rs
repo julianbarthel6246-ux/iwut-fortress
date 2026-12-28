@@ -14,7 +14,9 @@ use crate::crypto::SecretCredentials;
 use crate::jwxt::{clean_str, parse_exam_time, verify_expected_student_id};
 use crate::models::{CourseItem, ExamItem, IwutError, TermSchedule};
 use crate::time::{epoch_ms_to_cst_ymd, map_13_to_16_section, MAX_SECTION, MAX_WEEK};
-use crate::tls::{ensure_allowed_whut_url, map_reqwest_error, send_whut_json, PinFailureSlot};
+use crate::tls::{
+    ensure_allowed_whut_url, map_reqwest_error, send_whut_json, TlsPolicyFailureSlot,
+};
 
 pub const MASTER_CAS_SERVICE: &str =
     "https://yjsgl.whut.edu.cn/cas/CasLogin.ashx?redirectUrl=";
@@ -283,7 +285,12 @@ fn parse_master_week_spans(week_text: &str) -> Vec<(u8, u8)> {
 fn line_value<'a>(lines: &[&'a str], label: &str) -> &'a str {
     lines
         .iter()
-        .find_map(|line| line.strip_prefix(label).map(str::trim))
+        .find_map(|line| {
+            let rest = line.strip_prefix(label)?.trim_start();
+            rest.strip_prefix(':')
+                .or_else(|| rest.strip_prefix('：'))
+                .map(str::trim)
+        })
         .unwrap_or("")
 }
 
@@ -316,15 +323,15 @@ pub fn parse_master_course_rows(rows: &[Value]) -> Vec<CourseItem> {
                         .to_string()
                 };
                 let Some((section_start, section_end)) =
-                    parse_master_sections(line_value(&lines, "节次:"), fallback_sections)
+                    parse_master_sections(line_value(&lines, "节次"), fallback_sections)
                 else {
                     continue;
                 };
-                let weeks = parse_master_week_spans(line_value(&lines, "周次:"));
+                let weeks = parse_master_week_spans(line_value(&lines, "周次"));
                 if weeks.is_empty() {
                     continue;
                 }
-                let room = line_value(&lines, "地点:").to_string();
+                let room = line_value(&lines, "地点").to_string();
                 for (week_start, week_end) in weeks {
                     courses.push(CourseItem {
                         name: name.to_string(),
@@ -483,15 +490,15 @@ fn read_csrf_cookie(jar: &reqwest::cookie::Jar) -> Result<String, IwutError> {
 async fn ensure_master_session(
     client: &reqwest::Client,
     jar: &reqwest::cookie::Jar,
-    pin_failure: &PinFailureSlot,
-    creds: &SecretCredentials,
+    policy_failure: &TlsPolicyFailureSlot,
+    creds: Option<&SecretCredentials>,
     visitor_id: &str,
     expected_student_id: Option<&str>,
     pending_sms: &mut Option<PendingSmsChallenge>,
 ) -> Result<(String, String, String, String, String), IwutError> {
     cas_login_for_service(
         client,
-        pin_failure,
+        policy_failure,
         creds,
         visitor_id,
         MASTER_CAS_SERVICE,
@@ -502,12 +509,12 @@ async fn ensure_master_session(
     let csrf = match read_csrf_cookie(jar) {
         Ok(c) => c,
         Err(_) => {
-            pin_failure.take();
+            policy_failure.take();
             let resp = client
                 .get(MASTER_MAIN_URL)
                 .send()
                 .await
-                .map_err(|e| map_reqwest_error(e, pin_failure, "yjsgl MainFrame.htm"))?;
+                .map_err(|e| map_reqwest_error(e, policy_failure, "yjsgl MainFrame.htm"))?;
             ensure_allowed_whut_url(resp.url().as_str())?;
             if !resp.status().is_success() {
                 return Err(IwutError::Network {
@@ -520,7 +527,7 @@ async fn ensure_master_session(
 
     let info_json = yjs_ajax(
         client,
-        pin_failure,
+        policy_failure,
         "UserService/GetUniversityInfo",
         "GET",
         &csrf,
@@ -545,7 +552,7 @@ async fn ensure_master_session(
 
     let user_json = yjs_ajax(
         client,
-        pin_failure,
+        policy_failure,
         "UserService/getLoggedInUser",
         "POST",
         &csrf,
@@ -570,7 +577,7 @@ async fn ensure_master_session(
 
 async fn yjs_ajax(
     client: &reqwest::Client,
-    pin_failure: &PinFailureSlot,
+    policy_failure: &TlsPolicyFailureSlot,
     uri_template: &str,
     method: &str,
     csrf_cookie: &str,
@@ -587,14 +594,14 @@ async fn yjs_ajax(
     .header("Accept", "application/json")
     .header("Referer", MASTER_MAIN_URL);
 
-    send_whut_json(builder, pin_failure, uri_template).await
+    send_whut_json(builder, policy_failure, uri_template).await
 }
 
 pub async fn fetch_master_schedule(
     client: &reqwest::Client,
     jar: &reqwest::cookie::Jar,
-    pin_failure: &PinFailureSlot,
-    creds: &SecretCredentials,
+    policy_failure: &TlsPolicyFailureSlot,
+    creds: Option<&SecretCredentials>,
     visitor_id: &str,
     expected_student_id: Option<&str>,
     pending_sms: &mut Option<PendingSmsChallenge>,
@@ -602,7 +609,7 @@ pub async fn fetch_master_schedule(
     let (csrf, student_id, year, term, term_start_date) = ensure_master_session(
         client,
         jar,
-        pin_failure,
+        policy_failure,
         creds,
         visitor_id,
         expected_student_id,
@@ -612,7 +619,7 @@ pub async fn fetch_master_schedule(
 
     let rows_json = yjs_ajax(
         client,
-        pin_failure,
+        policy_failure,
         MASTER_TIMETABLE_URI,
         "GET",
         &csrf,
@@ -639,8 +646,8 @@ pub async fn fetch_master_schedule(
 pub async fn fetch_master_exams(
     client: &reqwest::Client,
     jar: &reqwest::cookie::Jar,
-    pin_failure: &PinFailureSlot,
-    creds: &SecretCredentials,
+    policy_failure: &TlsPolicyFailureSlot,
+    creds: Option<&SecretCredentials>,
     visitor_id: &str,
     expected_student_id: Option<&str>,
     pending_sms: &mut Option<PendingSmsChallenge>,
@@ -648,7 +655,7 @@ pub async fn fetch_master_exams(
     let (csrf, student_id, year, term, _) = ensure_master_session(
         client,
         jar,
-        pin_failure,
+        policy_failure,
         creds,
         visitor_id,
         expected_student_id,
@@ -658,7 +665,7 @@ pub async fn fetch_master_exams(
 
     let resp = yjs_ajax(
         client,
-        pin_failure,
+        policy_failure,
         MASTER_EXAM_URI,
         "GET",
         &csrf,
@@ -870,5 +877,24 @@ mod tests {
         let mut bad_ret = valid;
         bad_ret["ret"] = json!(1);
         assert!(parse_master_exam_response(&bad_ret, "2025001", "2025-2026", "2").is_err());
+    }
+
+    #[test]
+    fn test_master_course_parser_supports_full_width_colons() {
+        let rows = vec![json!({
+            "JieCi": "1-2",
+            "Tuesday": "数值分析\n李教授\n节次： 3-5\n周次： 1-8\n地点： 东院教四302"
+        })];
+
+        let courses = parse_master_course_rows(&rows);
+        assert_eq!(courses.len(), 1);
+        assert_eq!(courses[0].name, "数值分析");
+        assert_eq!(courses[0].teacher, "李教授");
+        assert_eq!(courses[0].room, "东院教四302");
+        assert_eq!(courses[0].day_of_week, 2);
+        assert_eq!(courses[0].section_start, 3);
+        assert_eq!(courses[0].section_end, 5);
+        assert_eq!(courses[0].week_start, 1);
+        assert_eq!(courses[0].week_end, 8);
     }
 }

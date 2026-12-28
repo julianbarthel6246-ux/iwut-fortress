@@ -13,12 +13,14 @@ import dev.iwut.fortress.security.StrongBoxVault
 import dev.iwut.fortress.security.launchWithCredentials
 import dev.iwut.fortress.util.runCatchingCancellable
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.crypto.Cipher
 
 data class SecurityUiState(
@@ -77,6 +79,11 @@ class SecurityViewModel(
                 _uiState.update { it.copy(settings = settings ?: AppSettingsEntity()) }
             }
         }
+        observerJobs += viewModelScope.launch {
+            repository.observeVaultRevision().collect {
+                refreshVaultStatus()
+            }
+        }
     }
 
     override fun onCleared() {
@@ -125,30 +132,39 @@ class SecurityViewModel(
     )
 
     fun enableBiometricLock(authedEncryptCipher: Cipher) {
-        runCatching {
-            val kek = vault.enableBiometricLock(authedEncryptCipher)
-            sessionLock.unlock(kek)
-            refreshVaultStatus()
-            _uiState.update {
-                it.copy(
-                    feedbackMessage = "已启用强生物识别硬件锁（后台 60 秒自动擦除会话密钥）",
-                    errorMessage = null,
-                )
+        viewModelScope.launch {
+            runCatchingCancellable {
+                val kek = withContext(Dispatchers.IO) {
+                    vault.enableBiometricLock(authedEncryptCipher)
+                }
+                sessionLock.unlock(kek)
+                refreshVaultStatus()
+                onRefreshWidgets()
+            }.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        feedbackMessage = "已启用强生物识别硬件锁（后台 60 秒自动擦除会话密钥）",
+                        errorMessage = null,
+                    )
+                }
+            }.onFailure { err ->
+                showError(err.message ?: "启用生物识别锁失败")
             }
-        }.onFailure { err ->
-            showError(err.message ?: "启用生物识别锁失败")
         }
     }
 
     fun disableBiometricLock() {
         viewModelScope.launch {
             runCatchingCancellable {
-                sessionLock.withSessionKek { kek ->
-                    requireNotNull(kek) { "会话已锁定，请先完成生物识别解锁" }
-                    vault.disableBiometricLock(kek)
+                withContext(Dispatchers.IO) {
+                    sessionLock.withSessionKek { kek ->
+                        requireNotNull(kek) { "会话已锁定，请先完成生物识别解锁" }
+                        vault.disableBiometricLock(kek)
+                    }
                 }
                 sessionLock.refreshStateAfterDisableOrReset()
                 refreshVaultStatus()
+                onRefreshWidgets()
             }.onSuccess {
                 _uiState.update {
                     it.copy(
@@ -171,13 +187,23 @@ class SecurityViewModel(
         saver = repository::saveCasCredentials,
     )
 
-    fun clearCasCredentials() = clearCredentialPair(
-        userSlot = StrongBoxVault.SLOT_CAS_USER,
-        passSlot = StrongBoxVault.SLOT_CAS_PASS,
-        successMessage = "已清除智慧理工大（CAS）凭据",
-        failureFallback = "清除 CAS 凭据失败",
-        afterClear = { repository.clearSession() },
-    )
+    fun clearCasCredentials() {
+        viewModelScope.launch {
+            runCatchingCancellable {
+                repository.clearCasCredentials()
+                refreshVaultStatus()
+            }.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        feedbackMessage = "已清除智慧理工大（CAS）凭据",
+                        errorMessage = null,
+                    )
+                }
+            }.onFailure { err ->
+                showError(err.message ?: "清除 CAS 凭据失败")
+            }
+        }
+    }
 
     fun saveLabCredentials(usernameBytes: ByteArray, passwordBytes: ByteArray) = saveCredentialPair(
         usernameBytes = usernameBytes,

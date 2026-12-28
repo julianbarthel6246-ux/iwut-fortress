@@ -3,6 +3,7 @@ package dev.iwut.fortress.wlan
 import android.app.Activity
 import android.os.Build
 import android.os.Bundle
+import dev.iwut.fortress.FortressApp
 import dev.iwut.fortress.security.StrongBoxVault
 
 /**
@@ -22,7 +23,8 @@ class WlanShortcutActivity : Activity() {
         }
 
         val appContext = applicationContext
-        WlanLoginRunner.launchConnect(appContext, StrongBoxVault(appContext), showToast = true)
+        val vault = (appContext as? FortressApp)?.vault ?: StrongBoxVault(appContext)
+        WlanLoginRunner.launchConnect(appContext, vault, showToast = true)
         finish()
     }
 

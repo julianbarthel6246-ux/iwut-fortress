@@ -3,6 +3,7 @@ package dev.iwut.fortress.data
 import androidx.room.withTransaction
 import dev.iwut.fortress.security.SessionLockManager
 import dev.iwut.fortress.security.StrongBoxVault
+import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.iwut_core.AcademicSystem
@@ -11,6 +12,7 @@ import uniffi.iwut_core.CourseItem
 import uniffi.iwut_core.ExamItem
 import uniffi.iwut_core.GradeItem
 import uniffi.iwut_core.GradeSummary
+import uniffi.iwut_core.IwutException
 import uniffi.iwut_core.IwutSession
 import uniffi.iwut_core.LabCaptcha
 import uniffi.iwut_core.SharedCoursePayload
@@ -165,6 +167,13 @@ class CampusRepository(
 ) {
     val dao: CampusDao = db.campusDao()
 
+    @Volatile
+    private var casCredentialsChanged: Boolean = false
+
+    fun observeVaultRevision(): StateFlow<Long> = vault.revision
+
+    fun needsProfileRebind(): Boolean = casCredentialsChanged
+
     suspend fun ensureDefaults() {
         dao.insertPalettesIfAbsent(BuiltinPalettes.ALL)
         dao.insertSettingsIfAbsent(AppSettingsEntity())
@@ -179,6 +188,43 @@ class CampusRepository(
             vault.hasSecret(StrongBoxVault.SLOT_LAB_PASS)
 
     suspend fun saveCasCredentials(username: ByteArray, password: ByteArray) {
+        bridge.clearSession()
+        saveCasCredentialsWithoutClearing(username, password)
+        casCredentialsChanged = true
+    }
+
+    suspend fun clearCasCredentials() {
+        vault.removeSecret(StrongBoxVault.SLOT_CAS_USER)
+        vault.removeSecret(StrongBoxVault.SLOT_CAS_PASS)
+        bridge.clearSession()
+        casCredentialsChanged = true
+    }
+
+    /**
+     * Verifies candidate CAS credentials against the remote server before persisting them.
+     * If step 1 password verification succeeds and triggers an SMS challenge, credentials are
+     * persisted without clearing the pending CAS session so SMS submission can complete binding.
+     */
+    suspend fun verifyAndBindCasCredentials(
+        username: ByteArray,
+        password: ByteArray,
+    ): UserProfileEntity {
+        bridge.clearSession()
+        val profile = try {
+            bridge.bindProfile(username, password)
+        } catch (e: IwutException.SmsVerificationRequired) {
+            saveCasCredentialsWithoutClearing(username, password)
+            casCredentialsChanged = true
+            throw e
+        }
+        saveCasCredentialsWithoutClearing(username, password)
+        return upsertBoundProfile(profile)
+    }
+
+    private suspend fun saveCasCredentialsWithoutClearing(
+        username: ByteArray,
+        password: ByteArray,
+    ) {
         sessionLock.withSessionKek { kek ->
             vault.saveSecret(StrongBoxVault.SLOT_CAS_USER, username, kek)
             vault.saveSecret(StrongBoxVault.SLOT_CAS_PASS, password, kek)
@@ -209,31 +255,74 @@ class CampusRepository(
 
     suspend fun bindProfileFromVault(): UserProfileEntity = withCasCredentials { user, pass ->
         val profile = bridge.bindProfile(user, pass)
-        val existing = dao.getProfile()
-        val entity = UserProfileEntity(
-            studentId = profile.studentId,
-            name = profile.name,
-            cardId = profile.cardId,
-            college = profile.college,
-            eduLevel = profile.eduLevel,
-            academicSystem = profile.academicSystem.name,
-            termCode = existing?.termCode.orEmpty(),
-            termStartDate = existing?.termStartDate.orEmpty(),
-            lastSyncedAt = clockMs(),
-        )
-        dao.upsertProfile(entity)
-        entity
+        upsertBoundProfile(profile)
+    }
+
+    suspend fun bindProfileFromActiveSession(): UserProfileEntity {
+        val profile = bridge.bindProfile(ByteArray(0), ByteArray(0))
+        return upsertBoundProfile(profile)
+    }
+
+    private suspend fun upsertBoundProfile(profile: StudentProfile): UserProfileEntity =
+        db.withTransaction {
+            val existing = dao.getProfile()
+            val accountSwitched = existing != null && existing.studentId != profile.studentId
+            if (accountSwitched) {
+                dao.deleteCoursesExceptSource(CourseSource.MANUAL)
+                dao.replaceAllGrades(emptyList())
+                dao.replaceAllExams(emptyList())
+                dao.clearNotifications()
+            }
+            val entity = UserProfileEntity(
+                studentId = profile.studentId,
+                name = profile.name,
+                cardId = profile.cardId,
+                college = profile.college,
+                eduLevel = profile.eduLevel,
+                academicSystem = profile.academicSystem.name,
+                termCode = if (accountSwitched) "" else existing?.termCode.orEmpty(),
+                termStartDate = if (accountSwitched) "" else existing?.termStartDate.orEmpty(),
+                lastSyncedAt = clockMs(),
+            )
+            dao.upsertProfile(entity)
+            casCredentialsChanged = false
+            entity
+        }
+
+    private suspend fun ensureCurrentProfile(): UserProfileEntity =
+        if (casCredentialsChanged) {
+            bindProfileFromVault()
+        } else {
+            dao.getProfile() ?: bindProfileFromVault()
+        }
+
+    private suspend fun fetchScheduleForProfile(
+        user: ByteArray,
+        pass: ByteArray,
+        profile: UserProfileEntity,
+    ): TermSchedule = when (profile.academicSystem) {
+        AcademicSystem.MASTER.name ->
+            bridge.fetchMasterSchedule(user, pass, profile.studentId)
+        else ->
+            bridge.fetchBachelorSchedule(user, pass, profile.studentId)
     }
 
     suspend fun syncSchedule(): ScheduleSyncResult {
-        val profile = dao.getProfile() ?: bindProfileFromVault()
+        val profile = ensureCurrentProfile()
         val schedule = withCasCredentials { user, pass ->
-            when (profile.academicSystem) {
-                AcademicSystem.MASTER.name ->
-                    bridge.fetchMasterSchedule(user, pass, profile.studentId)
-                else ->
-                    bridge.fetchBachelorSchedule(user, pass, profile.studentId)
+            fetchScheduleForProfile(user, pass, profile)
+        }
+        return applyImportedSchedule(schedule)
+    }
+
+    suspend fun syncScheduleFromActiveSession(): ScheduleSyncResult {
+        val profile = dao.getProfile() ?: bindProfileFromActiveSession()
+        val schedule = if (hasCasCredentials()) {
+            withCasCredentials { user, pass ->
+                fetchScheduleForProfile(user, pass, profile)
             }
+        } else {
+            fetchScheduleForProfile(ByteArray(0), ByteArray(0), profile)
         }
         return applyImportedSchedule(schedule)
     }
@@ -286,7 +375,10 @@ class CampusRepository(
     }
 
     suspend fun syncGrades(): List<GradeEntity> {
-        val profile = dao.getProfile() ?: bindProfileFromVault()
+        val profile = ensureCurrentProfile()
+        if (profile.academicSystem == AcademicSystem.MASTER.name) {
+            error("研究生账号暂不支持本科成绩查询")
+        }
         val items = withCasCredentials { user, pass ->
             bridge.fetchBachelorGrades(user, pass, profile.studentId)
         }
@@ -296,7 +388,7 @@ class CampusRepository(
     }
 
     suspend fun syncExams(): List<ExamEntity> {
-        val profile = dao.getProfile() ?: bindProfileFromVault()
+        val profile = ensureCurrentProfile()
         val items = withCasCredentials { user, pass ->
             when (profile.academicSystem) {
                 AcademicSystem.MASTER.name ->
@@ -314,6 +406,7 @@ class CampusRepository(
 
     suspend fun syncLabCourses(captchaKey: String, captchaCode: String): List<CourseEntity> {
         val profile = dao.getProfile() ?: error("请先绑定智慧理工大账号")
+        check(profile.termStartDate.isNotBlank()) { "请先同步教务课表以获取本学期开学日期" }
         val labCourses = withLabCredentials { user, pass ->
             bridge.fetchLabCourses(user, pass, captchaKey, captchaCode, profile.termStartDate)
         }
@@ -403,8 +496,11 @@ class CampusRepository(
     suspend fun getSettings(): AppSettingsEntity = dao.getSettings() ?: AppSettingsEntity()
 
     suspend fun updateSettings(settings: AppSettingsEntity) {
+        val previousPinning = dao.getSettings()?.strictTlsPinning ?: AppSettingsEntity().strictTlsPinning
         dao.upsertSettings(settings)
-        bridge.setStrictPinning(settings.strictTlsPinning)
+        if (previousPinning != settings.strictTlsPinning) {
+            bridge.setStrictPinning(settings.strictTlsPinning)
+        }
     }
 
     suspend fun selectPalette(name: String) = dao.selectPalette(name)

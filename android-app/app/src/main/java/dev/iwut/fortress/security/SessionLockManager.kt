@@ -108,6 +108,19 @@ class SessionLockManager(
         performLock(cancelTimer = true, expectedJob = null)
     }
 
+    /**
+     * Zeroes the in-memory Session KEK and cancels any pending background lock timer
+     * without transitioning [lockState] to [LockState.Locked] (used during panic wipe).
+     */
+    fun wipeKekSilently() {
+        synchronized(stateLock) {
+            backgroundTimerJob?.cancel()
+            backgroundTimerJob = null
+            backgroundedAtMs = null
+            zeroAndClearKekLocked()
+        }
+    }
+
     suspend fun markBiometricInvalidated() {
         synchronized(stateLock) {
             backgroundTimerJob?.cancel()

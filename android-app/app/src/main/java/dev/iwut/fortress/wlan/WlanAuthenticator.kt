@@ -49,12 +49,19 @@ class WlanAuthenticator(context: Context) {
                 .build()
 
             val result = try {
-                val portal = probePortal(client)
-                if (portal == null) {
-                    WlanResult(WlanStatus.ALREADY_ONLINE)
-                } else {
-                    val csrf = fetchCsrf(client)
-                    submitLogin(client, usernameBytes, passwordBytes, portal, csrf)
+                when (val probe = probePortal(client)) {
+                    ProbeOutcome.AlreadyOnline -> WlanResult(WlanStatus.ALREADY_ONLINE)
+                    is ProbeOutcome.Portal -> {
+                        val csrf = fetchCsrf(client)
+                        submitLogin(
+                            client,
+                            usernameBytes,
+                            passwordBytes,
+                            probe.nasId to probe.switchIp,
+                            csrf,
+                        )
+                    }
+                    is ProbeOutcome.Error -> WlanResult(WlanStatus.NETWORK_ERROR, probe.detail)
                 }
             } catch (e: Exception) {
                 WlanResult(WlanStatus.NETWORK_ERROR, e.message)
@@ -91,20 +98,14 @@ class WlanAuthenticator(context: Context) {
         }
     }
 
-    private fun probePortal(client: OkHttpClient): Pair<String, String>? {
+    private fun probePortal(client: OkHttpClient): ProbeOutcome {
         val req = Request.Builder()
             .url(PROBE_URL)
             .header("Host", "connect.rom.miui.com")
             .header("Cache-Control", "no-cache")
             .build()
         client.newCall(req).execute().use { resp ->
-            val location = resp.header("Location") ?: return null
-            val uri = location.toUri()
-            if (uri.host != GATEWAY_HOST) return null
-            val nasId = uri.getQueryParameter("nasId")
-                ?: uri.lastPathSegment?.takeIf { it.isNotBlank() }
-                ?: return null
-            return nasId to uri.getQueryParameter("switchip").orEmpty()
+            return classifyProbeResponse(resp.code, resp.header("Location"))
         }
     }
 
@@ -233,11 +234,34 @@ class WlanAuthenticator(context: Context) {
         override fun loadForRequest(url: HttpUrl): List<Cookie> = store.filter { it.matches(url) }
     }
 
+    internal sealed interface ProbeOutcome {
+        data object AlreadyOnline : ProbeOutcome
+        data class Portal(val nasId: String, val switchIp: String) : ProbeOutcome
+        data class Error(val detail: String) : ProbeOutcome
+    }
+
     companion object {
         const val PROBE_URL = "http://223.5.5.5/generate_204"
         const val GATEWAY_HOST = "172.30.21.100"
         private const val GATEWAY = "http://$GATEWAY_HOST"
         private val FORM_MEDIA_TYPE = "application/x-www-form-urlencoded; charset=UTF-8".toMediaType()
         private const val HEX_UPPER = "0123456789ABCDEF"
+
+        internal fun classifyProbeResponse(code: Int, location: String?): ProbeOutcome {
+            if (code == 204) {
+                return ProbeOutcome.AlreadyOnline
+            }
+            if (code in 300..399 && !location.isNullOrBlank()) {
+                val uri = location.toUri()
+                if (uri.host != GATEWAY_HOST) {
+                    return ProbeOutcome.Error("非校园网认证门户：${uri.host ?: location}")
+                }
+                val nasId = uri.getQueryParameter("nasId")
+                    ?: uri.lastPathSegment?.takeIf { it.isNotBlank() }
+                    ?: return ProbeOutcome.Error("认证门户缺少 nasId 参数")
+                return ProbeOutcome.Portal(nasId, uri.getQueryParameter("switchip").orEmpty())
+            }
+            return ProbeOutcome.Error("探测响应异常（HTTP $code）")
+        }
     }
 }

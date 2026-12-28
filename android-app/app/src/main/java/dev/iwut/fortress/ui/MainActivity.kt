@@ -5,20 +5,29 @@ import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -32,8 +41,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.iwut.fortress.FortressApp
 import dev.iwut.fortress.data.CampusRepository
@@ -58,6 +69,7 @@ import dev.iwut.fortress.util.runCatchingCancellable
 import dev.iwut.fortress.widget.WidgetAlarmReceiver
 import dev.iwut.fortress.wlan.WlanLoginRunner
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 
 private enum class FortressTab(val label: String, val icon: ImageVector) {
     SCHEDULE("课表", Icons.Rounded.CalendarMonth),
@@ -84,8 +96,11 @@ class MainActivity : FragmentActivity() {
             WindowManager.LayoutParams.FLAG_SECURE,
             WindowManager.LayoutParams.FLAG_SECURE,
         )
+        enableEdgeToEdge()
 
-        captureShareDeepLink(intent)
+        if (savedInstanceState == null) {
+            captureShareDeepLink(intent)
+        }
 
         val app = application as FortressApp
         setContent {
@@ -94,7 +109,10 @@ class MainActivity : FragmentActivity() {
                     activity = this,
                     app = app,
                     pendingDeepLinkFlow = pendingDeepLinkFlow,
-                    onConsumeDeepLink = { pendingDeepLinkFlow.value = null },
+                    onConsumeDeepLink = {
+                        pendingDeepLinkFlow.value = null
+                        intent?.data = null
+                    },
                     onApplyFlagSecure = ::applyFlagSecure,
                 )
             }
@@ -142,30 +160,98 @@ private fun FortressRoot(
     var campusRoute by remember { mutableStateOf(CampusRoute.HUB) }
     var repository by remember { mutableStateOf<CampusRepository?>(null) }
     var repoGeneration by rememberSaveable { mutableIntStateOf(0) }
-    var showWipedBanner by remember { mutableStateOf(false) }
+    var isWiping by remember { mutableStateOf(false) }
+    var showPostWipeNotice by remember { mutableStateOf(false) }
     var initError by remember { mutableStateOf<String?>(null) }
     val lockState by app.sessionLock.lockState.collectAsState()
     val pendingDeepLink by pendingDeepLinkFlow.collectAsState()
 
-    LaunchedEffect(repoGeneration) {
+    LaunchedEffect(repoGeneration, isWiping) {
+        if (isWiping || repository != null || initError != null) return@LaunchedEffect
         runCatchingCancellable { app.getRepository() }
             .onSuccess { repository = it }
             .onFailure { err -> initError = err.message ?: "安全存储初始化失败" }
     }
 
+    fun beginPanicWipe() {
+        if (isWiping) return
+        isWiping = true
+        initError = null
+        showPostWipeNotice = false
+        onApplyFlagSecure(true)
+        campusRoute = CampusRoute.HUB
+        repository = null
+        activity.lifecycleScope.launch {
+            // Clear all ViewModels (cancelling all Room Flow collectors) BEFORE closing/deleting SQLCipher DB.
+            activity.viewModelStore.clear()
+            runCatchingCancellable {
+                app.panicWipeManager.executeFullWipe()
+            }.onSuccess {
+                showPostWipeNotice = true
+                selectedTab = FortressTab.SECURITY.ordinal
+                repoGeneration += 1
+                isWiping = false
+            }.onFailure { err ->
+                initError = err.message ?: "销毁数据失败"
+                isWiping = false
+            }
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         val loadedRepo = repository
-        if (loadedRepo == null) {
+        if (isWiping) {
+            BackHandler(enabled = true) {}
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.background,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    CircularProgressIndicator()
+                    Text(
+                        text = "正在彻底销毁本地加密数据与硬件密钥…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+        } else if (loadedRepo == null) {
             if (lockState == LockState.Unlocked) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    if (initError != null) {
-                        Text(
-                            text = initError ?: "初始化失败",
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(24.dp),
-                        )
-                    } else {
-                        CircularProgressIndicator()
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background,
+                ) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        if (initError != null) {
+                            Column(
+                                modifier = Modifier.padding(24.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text(
+                                    text = initError ?: "初始化失败",
+                                    color = MaterialTheme.colorScheme.error,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Button(
+                                    onClick = {
+                                        initError = null
+                                        repoGeneration += 1
+                                    },
+                                ) {
+                                    Text("重试")
+                                }
+                            }
+                        } else {
+                            CircularProgressIndicator()
+                        }
                     }
                 }
             }
@@ -218,13 +304,13 @@ private fun FortressRoot(
                     onWipeCompleted = {
                         onApplyFlagSecure(true)
                         campusRoute = CampusRoute.HUB
-                        showWipedBanner = true
+                        showPostWipeNotice = true
                         initError = null
                         repository = null
                         activity.viewModelStore.clear()
                         repoGeneration += 1
                     },
-                    initialWipeNotice = showWipedBanner,
+                    initialWipeNotice = showPostWipeNotice,
                 ),
             )
 
@@ -261,6 +347,9 @@ private fun FortressRoot(
                 }
 
                 Scaffold(
+                    contentWindowInsets = ScaffoldDefaults.contentWindowInsets.only(
+                        WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal,
+                    ),
                     bottomBar = {
                         if (showBottomBar) {
                             NavigationBar {
@@ -281,11 +370,14 @@ private fun FortressRoot(
                         }
                     },
                 ) { innerPadding ->
+                    val screenModifier = Modifier
+                        .padding(innerPadding)
+                        .consumeWindowInsets(innerPadding)
                     when (activeTab) {
                         FortressTab.SCHEDULE -> ScheduleScreen(
                             uiState = scheduleUiState,
                             viewModel = scheduleViewModel,
-                            modifier = Modifier.padding(innerPadding),
+                            modifier = screenModifier,
                         )
                         FortressTab.CAMPUS -> when (campusRoute) {
                             CampusRoute.HUB -> CampusScreen(
@@ -303,7 +395,7 @@ private fun FortressRoot(
                                 },
                                 onOpenExams = { campusRoute = CampusRoute.EXAMS },
                                 onOpenNotifications = { campusRoute = CampusRoute.NOTIFICATIONS },
-                                modifier = Modifier.padding(innerPadding),
+                                modifier = screenModifier,
                             )
                             CampusRoute.GRADES -> GradesScreen(
                                 uiState = campusUiState,
@@ -312,7 +404,7 @@ private fun FortressRoot(
                                 onSubmitSmsCode = campusViewModel::submitSmsCode,
                                 onCancelSmsChallenge = campusViewModel::cancelSmsChallenge,
                                 onClearSyncState = campusViewModel::clearSyncState,
-                                modifier = Modifier.padding(innerPadding),
+                                modifier = screenModifier,
                             )
                             CampusRoute.EXAMS -> ExamsScreen(
                                 uiState = campusUiState,
@@ -321,7 +413,7 @@ private fun FortressRoot(
                                 onSubmitSmsCode = campusViewModel::submitSmsCode,
                                 onCancelSmsChallenge = campusViewModel::cancelSmsChallenge,
                                 onClearSyncState = campusViewModel::clearSyncState,
-                                modifier = Modifier.padding(innerPadding),
+                                modifier = screenModifier,
                             )
                             CampusRoute.NOTIFICATIONS -> NotificationsScreen(
                                 notifications = campusUiState.notifications,
@@ -329,27 +421,28 @@ private fun FortressRoot(
                                 onMarkRead = campusViewModel::markNotificationRead,
                                 onMarkAllRead = campusViewModel::markAllNotificationsRead,
                                 onClearAll = campusViewModel::clearNotifications,
-                                modifier = Modifier.padding(innerPadding),
+                                modifier = screenModifier,
                             )
                         }
                         FortressTab.TOOLS -> ToolsScreen(
                             uiState = toolsUiState,
                             viewModel = toolsViewModel,
-                            modifier = Modifier.padding(innerPadding),
+                            modifier = screenModifier,
                         )
                         FortressTab.SECURITY -> SecurityScreen(
                             activity = activity,
                             vault = app.vault,
                             uiState = securityUiState,
                             viewModel = securityViewModel,
-                            modifier = Modifier.padding(innerPadding),
+                            onBeginPanicWipe = ::beginPanicWipe,
+                            modifier = screenModifier,
                         )
                     }
                 }
             }
         }
 
-        if (lockState != LockState.Unlocked) {
+        if (!isWiping && lockState != LockState.Unlocked) {
             BiometricLockOverlay(
                 activity = activity,
                 vault = app.vault,
@@ -357,6 +450,7 @@ private fun FortressRoot(
                 lockState = lockState,
                 onTier2Reset = {
                     initError = null
+                    WidgetAlarmReceiver.refreshAllAndSchedule(app)
                 },
             )
         }

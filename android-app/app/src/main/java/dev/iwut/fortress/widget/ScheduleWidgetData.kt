@@ -1,6 +1,7 @@
 package dev.iwut.fortress.widget
 
 import android.content.Context
+import dev.iwut.fortress.FortressApp
 import dev.iwut.fortress.data.CourseEntity
 import dev.iwut.fortress.data.EncryptedDatabase
 import dev.iwut.fortress.notification.CampusTime
@@ -141,7 +142,7 @@ object ScheduleWidgetData {
             )
         }
         return runCatchingCancellable {
-            val vault = StrongBoxVault(appContext)
+            val vault = (appContext as? FortressApp)?.vault ?: StrongBoxVault(appContext)
             val db = EncryptedDatabase.getInstance(appContext, vault)
             val dao = db.campusDao()
             val settings = dao.getSettings()
