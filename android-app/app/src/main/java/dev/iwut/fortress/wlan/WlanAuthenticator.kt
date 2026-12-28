@@ -61,6 +61,7 @@ class WlanAuthenticator(context: Context) {
                             csrf,
                         )
                     }
+                    is ProbeOutcome.NeedsFallbackCheck -> WlanResult(WlanStatus.NETWORK_ERROR, probe.detail)
                     is ProbeOutcome.Error -> WlanResult(WlanStatus.NETWORK_ERROR, probe.detail)
                 }
             } catch (e: Exception) {
@@ -99,13 +100,51 @@ class WlanAuthenticator(context: Context) {
     }
 
     private fun probePortal(client: OkHttpClient): ProbeOutcome {
-        val req = Request.Builder()
-            .url(PROBE_URL)
-            .header("Host", "connect.rom.miui.com")
+        val primaryOutcome = executeProbe(
+            client = client,
+            url = PRIMARY_PROBE_URL,
+            hostHeader = FALLBACK_PROBE_HOST,
+        )
+        if (primaryOutcome !is ProbeOutcome.NeedsFallbackCheck) {
+            return primaryOutcome
+        }
+        return try {
+            when (
+                val fallback = executeProbe(
+                    client = client,
+                    url = FALLBACK_PROBE_URL,
+                    hostHeader = null,
+                )
+            ) {
+                is ProbeOutcome.NeedsFallbackCheck -> ProbeOutcome.Error(fallback.detail)
+                else -> fallback
+            }
+        } catch (_: Exception) {
+            // Primary probe already reached 223.5.5.5 with a non-redirect HTTP 2xx-4xx (e.g. 404),
+            // matching upstream tokenteam/iwut when no captive portal intercepts traffic.
+            ProbeOutcome.AlreadyOnline
+        }
+    }
+
+    private fun executeProbe(
+        client: OkHttpClient,
+        url: String,
+        hostHeader: String?,
+    ): ProbeOutcome {
+        val builder = Request.Builder()
+            .url(url)
             .header("Cache-Control", "no-cache")
-            .build()
-        client.newCall(req).execute().use { resp ->
-            return classifyProbeResponse(resp.code, resp.header("Location"))
+        if (!hostHeader.isNullOrBlank()) {
+            builder.header("Host", hostHeader)
+        }
+        client.newCall(builder.build()).execute().use { resp ->
+            val location = resp.header("Location")
+            val bodySnippet = if (resp.code == 200 && location.isNullOrBlank()) {
+                runCatching { resp.peekBody(PROBE_BODY_PEEK_BYTES).string() }.getOrNull()
+            } else {
+                null
+            }
+            return classifyProbeResponse(resp.code, location, bodySnippet)
         }
     }
 
@@ -237,31 +276,65 @@ class WlanAuthenticator(context: Context) {
     internal sealed interface ProbeOutcome {
         data object AlreadyOnline : ProbeOutcome
         data class Portal(val nasId: String, val switchIp: String) : ProbeOutcome
+        data class NeedsFallbackCheck(val detail: String) : ProbeOutcome
         data class Error(val detail: String) : ProbeOutcome
     }
 
     companion object {
         const val PROBE_URL = "http://223.5.5.5/generate_204"
+        private const val PRIMARY_PROBE_URL = PROBE_URL
+        private const val FALLBACK_PROBE_HOST = "connect.rom.miui.com"
+        private const val FALLBACK_PROBE_URL = "http://$FALLBACK_PROBE_HOST/generate_204"
+        private const val PROBE_BODY_PEEK_BYTES = 8192L
         const val GATEWAY_HOST = "172.30.21.100"
         private const val GATEWAY = "http://$GATEWAY_HOST"
         private val FORM_MEDIA_TYPE = "application/x-www-form-urlencoded; charset=UTF-8".toMediaType()
         private const val HEX_UPPER = "0123456789ABCDEF"
+        private val HTML_PORTAL_URL_REGEX = Regex(
+            """https?://172\.30\.21\.100[^\s"'<>\\)]*""",
+            RegexOption.IGNORE_CASE,
+        )
 
-        internal fun classifyProbeResponse(code: Int, location: String?): ProbeOutcome {
+        internal fun classifyProbeResponse(
+            code: Int,
+            location: String?,
+            bodySnippet: String? = null,
+        ): ProbeOutcome {
             if (code == 204) {
                 return ProbeOutcome.AlreadyOnline
             }
             if (code in 300..399 && !location.isNullOrBlank()) {
-                val uri = location.toUri()
-                if (uri.host != GATEWAY_HOST) {
-                    return ProbeOutcome.Error("非校园网认证门户：${uri.host ?: location}")
+                return extractPortalFromUrl(location)
+            }
+            if (code == 200 && !bodySnippet.isNullOrBlank()) {
+                val match = HTML_PORTAL_URL_REGEX.find(bodySnippet)?.value
+                if (match != null) {
+                    return extractPortalFromUrl(match)
                 }
-                val nasId = uri.getQueryParameter("nasId")
-                    ?: uri.lastPathSegment?.takeIf { it.isNotBlank() }
-                    ?: return ProbeOutcome.Error("认证门户缺少 nasId 参数")
-                return ProbeOutcome.Portal(nasId, uri.getQueryParameter("switchip").orEmpty())
+            }
+            if (code == 404 || code == 200) {
+                return ProbeOutcome.NeedsFallbackCheck("探测响应异常（HTTP $code）")
             }
             return ProbeOutcome.Error("探测响应异常（HTTP $code）")
+        }
+
+        internal fun extractPortalFromUrl(rawUrl: String): ProbeOutcome {
+            val uri = rawUrl.toUri()
+            if (uri.host != GATEWAY_HOST) {
+                return ProbeOutcome.Error("非校园网认证门户：${uri.host ?: rawUrl}")
+            }
+            val fragmentQuery = uri.encodedFragment
+                ?.substringAfter('?', missingDelimiterValue = "")
+                ?.takeIf { it.isNotBlank() }
+                ?.let { "http://$GATEWAY_HOST/?$it".toUri() }
+            val nasId = uri.getQueryParameter("nasId")?.takeIf { it.isNotBlank() }
+                ?: fragmentQuery?.getQueryParameter("nasId")?.takeIf { it.isNotBlank() }
+                ?: uri.lastPathSegment?.takeIf { it.isNotBlank() }
+                ?: return ProbeOutcome.Error("认证门户缺少 nasId 参数")
+            val switchIp = uri.getQueryParameter("switchip")
+                ?: fragmentQuery?.getQueryParameter("switchip")
+                ?: ""
+            return ProbeOutcome.Portal(nasId, switchIp)
         }
     }
 }

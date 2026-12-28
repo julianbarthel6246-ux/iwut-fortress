@@ -8,5 +8,6 @@
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">172.30.21.100</domain>
         <domain includeSubdomains="false">223.5.5.5</domain>
+        <domain includeSubdomains="false">connect.rom.miui.com</domain>
     </domain-config>
 </network-security-config>

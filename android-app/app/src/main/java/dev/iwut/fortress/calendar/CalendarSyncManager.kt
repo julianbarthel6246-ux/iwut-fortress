@@ -38,7 +38,7 @@ object CalendarSyncManager {
     const val LOCAL_CALENDAR_ID = -1L
     const val LOCAL_CALENDAR_NAME = "iwut_fortress_schedule"
     const val LOCAL_ACCOUNT_NAME = "iwut.fortress.local"
-    private const val LOCAL_DISPLAY_NAME = "iWUT Fortress 课表"
+    private const val LOCAL_DISPLAY_NAME = "吾理课表"
     private const val CALENDAR_COLOR = 0xFF007AFF.toInt()
     private const val SHANGHAI_TZ_ID = "Asia/Shanghai"
 

@@ -358,6 +358,27 @@ class SystemIntegrationsTest {
             portal,
         )
 
+        // 302 redirect to WHUT campus gateway with SPA hash-fragment query params -> Portal
+        val fragmentPortal = WlanAuthenticator.classifyProbeResponse(
+            302,
+            "http://172.30.21.100/#/login?nasId=whut_spa_2&switchip=10.2.3.4",
+        )
+        assertEquals(
+            WlanAuthenticator.ProbeOutcome.Portal("whut_spa_2", "10.2.3.4"),
+            fragmentPortal,
+        )
+
+        // 200 HTML/JS redirect pointing to WHUT gateway -> Portal
+        val htmlPortal = WlanAuthenticator.classifyProbeResponse(
+            200,
+            null,
+            """<script>location.href='http://172.30.21.100/portal?nasId=whut_js_3&switchip=10.3.4.5'</script>""",
+        )
+        assertEquals(
+            WlanAuthenticator.ProbeOutcome.Portal("whut_js_3", "10.3.4.5"),
+            htmlPortal,
+        )
+
         // 302 redirect to non-WHUT captive portal -> Error (not AlreadyOnline!)
         val foreignRedirect = WlanAuthenticator.classifyProbeResponse(
             302,
@@ -368,8 +389,13 @@ class SystemIntegrationsTest {
             foreignRedirect is WlanAuthenticator.ProbeOutcome.Error,
         )
 
-        // HTTP 200 or 500 without 204 -> Error (not AlreadyOnline!)
-        assertTrue(WlanAuthenticator.classifyProbeResponse(200, null) is WlanAuthenticator.ProbeOutcome.Error)
+        // HTTP 404 or plain 200 on 223.5.5.5 -> NeedsFallbackCheck (triggers connect.rom.miui.com/generate_204)
+        assertTrue(
+            WlanAuthenticator.classifyProbeResponse(404, null) is WlanAuthenticator.ProbeOutcome.NeedsFallbackCheck,
+        )
+        assertTrue(
+            WlanAuthenticator.classifyProbeResponse(200, null) is WlanAuthenticator.ProbeOutcome.NeedsFallbackCheck,
+        )
         assertTrue(WlanAuthenticator.classifyProbeResponse(500, null) is WlanAuthenticator.ProbeOutcome.Error)
 
         // Section 7 startMin invariant (13:15 == 795 min)
