@@ -437,18 +437,28 @@ class SecurityAndDatabaseTest {
         assertEquals("2026-2027-1", dao.getProfile()?.termCode)
         assertEquals("2026-09-07", dao.getProfile()?.termStartDate)
 
-        // Same termCode with blank termStartDate must also emit 0 notices
+        // Same termCode with blank termStartDate preserves existing termStartDate and emits 0 notices
         val blankStartSchedule = nextTermSchedule.copy(termStartDate = "")
         val blankStartResult = repo.applyImportedSchedule(blankStartSchedule)
         assertTrue(blankStartResult.changeNotices.isEmpty())
         assertTrue(dao.getAllNotifications().isEmpty())
+        assertEquals("2026-09-07", dao.getProfile()?.termStartDate)
 
         // Same termCode with non-blank termStartDate resumes diffing
         val sameTermSchedule = nextTermSchedule.copy(termStartDate = "2026-09-07")
-        dao.upsertProfile(dao.getProfile()!!.copy(termStartDate = "2026-09-07"))
         val sameTermResult = repo.applyImportedSchedule(sameTermSchedule)
         assertEquals(1, sameTermResult.changeNotices.size)
         assertEquals(1, dao.getAllNotifications().size)
+
+        // Cross-semester sync with blank termStartDate must NOT inherit prior semester's start date
+        val futureBlankStartSchedule = nextTermSchedule.copy(
+            termCode = "2026-2027-2",
+            termStartDate = "",
+        )
+        val futureBlankResult = repo.applyImportedSchedule(futureBlankStartSchedule)
+        assertTrue(futureBlankResult.changeNotices.isEmpty())
+        assertEquals("2026-2027-2", dao.getProfile()?.termCode)
+        assertEquals("", dao.getProfile()?.termStartDate)
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)

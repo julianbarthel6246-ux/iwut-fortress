@@ -1,10 +1,10 @@
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::Value;
 
-use crate::cas::{cas_login_for_service_opts, PendingSmsChallenge};
+use crate::cas::{cas_login_for_service_opts, value_to_trimmed_string, PendingSmsChallenge};
 use crate::crypto::SecretCredentials;
 use crate::models::{AcademicSystem, IwutError, StudentProfile};
-use crate::tls::{ensure_allowed_whut_url, map_reqwest_error, PinFailureSlot};
+use crate::tls::{send_whut_json, send_whut_json_keep_pin, PinFailureSlot};
 
 pub const TALENT_ROOT_URL: &str = "https://talent.whut.edu.cn/";
 const LOGIN_USER_URL: &str =
@@ -13,14 +13,6 @@ const STUDENT_INFO_PREFIX: &str =
     "https://talent.whut.edu.cn/information-center/xd/user/findStudentInfoWechat/";
 const COLLEGES_URL: &str = "https://talent.whut.edu.cn/information-center/xd/commons/getColleges";
 const EDU_DICT_URL: &str = "https://talent.whut.edu.cn/information-center/xd/commons/getDictionByName/%E5%AD%A6%E7%94%9F%E7%B1%BB%E5%9E%8B";
-
-fn value_to_trimmed_string(value: &Value) -> String {
-    match value {
-        Value::String(s) => s.trim().to_string(),
-        Value::Number(n) => n.to_string(),
-        _ => String::new(),
-    }
-}
 
 fn extract_verified_identity(login_json: &Value) -> Result<(String, String), IwutError> {
     if login_json.get("code").and_then(Value::as_i64) != Some(0) {
@@ -155,40 +147,19 @@ async fn get_optional_json(
     url: &str,
     label: &str,
 ) -> Result<Option<Value>, IwutError> {
-    let resp = match client
-        .get(url)
-        .header("Accept", "application/json")
-        .send()
-        .await
+    match send_whut_json_keep_pin(
+        client.get(url).header("Accept", "application/json"),
+        pin_failure,
+        label,
+    )
+    .await
     {
-        Ok(r) => r,
-        Err(e) => {
-            let mapped = map_reqwest_error(e, pin_failure, label);
-            return match mapped {
-                IwutError::CertificatePinMismatch { .. } | IwutError::DisallowedHost { .. } => {
-                    Err(mapped)
-                }
-                _ => Ok(None),
-            };
-        }
-    };
-    ensure_allowed_whut_url(resp.url().as_str())?;
-    if !resp.status().is_success() {
-        return Ok(None);
+        Ok(val) => Ok(Some(val)),
+        Err(
+            err @ (IwutError::CertificatePinMismatch { .. } | IwutError::DisallowedHost { .. }),
+        ) => Err(err),
+        Err(_) => Ok(None),
     }
-    let body = match resp.text().await {
-        Ok(t) => t,
-        Err(e) => {
-            let mapped = map_reqwest_error(e, pin_failure, label);
-            return match mapped {
-                IwutError::CertificatePinMismatch { .. } | IwutError::DisallowedHost { .. } => {
-                    Err(mapped)
-                }
-                _ => Ok(None),
-            };
-        }
-    };
-    Ok(serde_json::from_str(&body).ok())
 }
 
 pub async fn fetch_student_profile(
@@ -209,27 +180,12 @@ pub async fn fetch_student_profile(
     )
     .await?;
 
-    pin_failure.take();
-    let login_resp = client
-        .get(LOGIN_USER_URL)
-        .header("Accept", "application/json")
-        .send()
-        .await
-        .map_err(|e| map_reqwest_error(e, pin_failure, "talent getLoginUserNew failed"))?;
-    let login_status = login_resp.status();
-    ensure_allowed_whut_url(login_resp.url().as_str())?;
-    if !login_status.is_success() {
-        return Err(IwutError::Network {
-            detail: format!("talent getLoginUserNew returned HTTP {login_status}"),
-        });
-    }
-    let login_body = login_resp
-        .text()
-        .await
-        .map_err(|e| map_reqwest_error(e, pin_failure, "talent getLoginUserNew read failed"))?;
-    let login_json: Value = serde_json::from_str(&login_body).map_err(|e| IwutError::Parse {
-        detail: format!("talent getLoginUserNew JSON parse failed: {e}"),
-    })?;
+    let login_json = send_whut_json(
+        client.get(LOGIN_USER_URL).header("Accept", "application/json"),
+        pin_failure,
+        "talent getLoginUserNew",
+    )
+    .await?;
     let (sn, _) = extract_verified_identity(&login_json)?;
 
     let encoded_sn = utf8_percent_encode(&sn, NON_ALPHANUMERIC).to_string();

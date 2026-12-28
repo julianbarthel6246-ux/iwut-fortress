@@ -1,14 +1,15 @@
 use std::sync::OnceLock;
 
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+use percent_encoding::utf8_percent_encode;
 use regex::Regex;
 use serde_json::Value;
 
 use crate::cas::{cas_login_for_service, PendingSmsChallenge};
 use crate::crypto::SecretCredentials;
 use crate::models::{CourseItem, ExamItem, GradeItem, IwutError, TermSchedule};
+use crate::share::URI_COMPONENT_ENCODE_SET;
 use crate::time::{is_valid_ymd, parse_hhmm_minutes, MAX_SECTION, MAX_WEEK};
-use crate::tls::{ensure_allowed_whut_url, map_reqwest_error, PinFailureSlot};
+use crate::tls::{ensure_allowed_whut_url, map_reqwest_error, send_whut_json, PinFailureSlot};
 
 const BACHELOR_HOME_SERVICE: &str =
     "https://jwxt.whut.edu.cn/jwapp/sys/homeapp/index.do?forceCas=1";
@@ -28,18 +29,6 @@ const GRADE_LIST_URL: &str =
 const EXAM_LIST_URL: &str =
     "https://jwxt.whut.edu.cn/jwapp/sys/wdkwapp/api/wdks/queryMyExamArrangeMent.do";
 const MAX_GRADE_PAGES: usize = 50;
-
-// Matches ECMA-262 encodeURIComponent unescaped set: A-Za-z0-9-_.!~*'()
-const URI_COMPONENT_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'_')
-    .remove(b'.')
-    .remove(b'!')
-    .remove(b'~')
-    .remove(b'*')
-    .remove(b'\'')
-    .remove(b'(')
-    .remove(b')');
 
 static WEEK_MASK_RE: OnceLock<Regex> = OnceLock::new();
 static CN_EXAM_TIME_RE: OnceLock<Regex> = OnceLock::new();
@@ -282,37 +271,11 @@ fn require_bachelor_exam_row(row: &Value) -> Result<(String, String), IwutError>
     Ok((course_code, course_name))
 }
 
-async fn send_json(
-    req: reqwest::RequestBuilder,
-    pin_failure: &PinFailureSlot,
-    label: &str,
-) -> Result<Value, IwutError> {
-    pin_failure.take();
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| map_reqwest_error(e, pin_failure, label))?;
-    ensure_allowed_whut_url(resp.url().as_str())?;
-    let status = resp.status();
-    if !status.is_success() {
-        return Err(IwutError::Network {
-            detail: format!("{label} returned HTTP {status}"),
-        });
-    }
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| map_reqwest_error(e, pin_failure, &format!("{label} read failed")))?;
-    serde_json::from_str(&body).map_err(|e| IwutError::Parse {
-        detail: format!("{label} JSON parse failed: {e}"),
-    })
-}
-
 async fn fetch_current_user(
     client: &reqwest::Client,
     pin_failure: &PinFailureSlot,
 ) -> Result<(String, String), IwutError> {
-    let user_json = send_json(
+    let user_json = send_whut_json(
         client.get(CURRENT_USER_URL).header("Fetch-Api", "true"),
         pin_failure,
         "currentUser.do",
@@ -325,7 +288,7 @@ async fn fetch_current_user(
     ))
 }
 
-fn verify_expected_student_id(
+pub(crate) fn verify_expected_student_id(
     student_id: &str,
     expected_student_id: Option<&str>,
 ) -> Result<(), IwutError> {
@@ -379,7 +342,7 @@ pub async fn fetch_bachelor_schedule(
     }
     verify_expected_student_id(&student_id, expected_student_id)?;
 
-    let kcb_json = send_json(
+    let kcb_json = send_whut_json(
         client
             .post(COURSE_LIST_URL)
             .header("X-Requested-With", "XMLHttpRequest")
@@ -416,7 +379,7 @@ async fn fetch_term_start_date(
     }
     let xn = format!("{}-{}", parts[0], parts[1]);
     let xq = parts[2];
-    match send_json(
+    match send_whut_json(
         client
             .post(TERM_START_URL)
             .header("X-Requested-With", "XMLHttpRequest")
@@ -469,7 +432,7 @@ pub async fn fetch_bachelor_grades(
 
     while page_number <= max_pages {
         let page_str = page_number.to_string();
-        let json = send_json(
+        let mut json = send_whut_json(
             client
                 .post(GRADE_LIST_URL)
                 .header("X-Requested-With", "XMLHttpRequest")
@@ -485,22 +448,23 @@ pub async fn fetch_bachelor_grades(
         )
         .await?;
 
-        let page = &json["datas"]["xscjcx"];
-        let rows = page["rows"].as_array().ok_or_else(|| IwutError::Parse {
+        let page = &mut json["datas"]["xscjcx"];
+        let page_meta = total_size
+            .is_none()
+            .then(|| (parse_usize(&page["totalSize"]), parse_usize(&page["pageSize"])));
+        let rows = page["rows"].as_array_mut().ok_or_else(|| IwutError::Parse {
             detail: "missing xscjcx.rows".into(),
         })?;
-        if total_size.is_none() {
-            let total = parse_usize(&page["totalSize"]).unwrap_or(rows.len());
-            let page_size = parse_usize(&page["pageSize"])
-                .filter(|&v| v > 0)
-                .unwrap_or(100);
+        if let Some((total_opt, page_size_opt)) = page_meta {
+            let total = total_opt.unwrap_or(rows.len());
+            let page_size = page_size_opt.filter(|&v| v > 0).unwrap_or(100);
             total_size = Some(total);
             max_pages = total.div_ceil(page_size).clamp(1, MAX_GRADE_PAGES);
         }
         if rows.is_empty() {
             break;
         }
-        raw_rows.extend(rows.iter().cloned());
+        raw_rows.append(rows);
         if raw_rows.len() >= total_size.unwrap_or(0) {
             break;
         }
@@ -534,7 +498,7 @@ pub async fn fetch_bachelor_exams(
     )
     .await?;
 
-    let json = send_json(
+    let json = send_whut_json(
         client
             .post(EXAM_LIST_URL)
             .header("X-Requested-With", "XMLHttpRequest")

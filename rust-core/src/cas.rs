@@ -3,12 +3,11 @@ use std::sync::OnceLock;
 use rand::{rngs::OsRng, RngCore};
 use regex::Regex;
 use reqwest::StatusCode;
-use serde::Deserialize;
 use serde_json::Value;
 
 use crate::crypto::{encrypt_cas_rsa, SecretCredentials};
 use crate::models::{IwutError, MobileAccountOption};
-use crate::tls::{ensure_allowed_whut_url, map_reqwest_error, PinFailureSlot};
+use crate::tls::{ensure_allowed_whut_url, map_reqwest_error, send_whut_json, PinFailureSlot};
 
 pub const CAS_RSA_URL: &str = "https://zhlgd.whut.edu.cn/tpass/rsa?skipWechat=true";
 pub const CAS_LOGIN_BASE: &str = "https://zhlgd.whut.edu.cn/tpass/login";
@@ -18,6 +17,7 @@ pub const CAS_MOBILE_URL: &str = "https://zhlgd.whut.edu.cn/tpass/loginByMorE";
 const SYNTHETIC_UA_JSON: &str = r#"{"ua":"","browser":{"name":"Chrome","version":"131.0.0.0","major":"131"},"engine":{"name":"Blink","version":"131.0.0.0"},"os":{"name":"Android","version":"15"},"device":{"type":"mobile"},"cpu":{}}"#;
 
 static INPUT_TAG_RE: OnceLock<Regex> = OnceLock::new();
+static HTML_ATTR_RE: OnceLock<Regex> = OnceLock::new();
 static SMS_TAIL_PRIMARY_RE: OnceLock<Regex> = OnceLock::new();
 static SMS_TAIL_FALLBACK_RE: OnceLock<Regex> = OnceLock::new();
 
@@ -36,80 +36,58 @@ pub(crate) enum MobileLoginOutcome {
     Rejected { detail: Option<String> },
 }
 
-#[derive(Deserialize)]
-struct RsaResponse {
-    #[serde(rename = "publicKey")]
-    public_key: String,
-}
-
 fn input_tag_re() -> &'static Regex {
     INPUT_TAG_RE.get_or_init(|| {
         Regex::new(r#"(?is)<input\s+(?:"[^"]*"|'[^']*'|[^>"'])*>"#).expect("valid input tag regex")
     })
 }
 
-fn build_attr_regex(attr_name: &str) -> Option<Regex> {
-    Regex::new(&format!(
-        r#"(?is)[\s/]{}\s*=\s*(?:"([^"]*)"|'([^']*)')"#,
-        regex::escape(attr_name)
-    ))
-    .ok()
+fn attr_re() -> &'static Regex {
+    HTML_ATTR_RE.get_or_init(|| {
+        Regex::new(r#"(?is)[\s/]([a-zA-Z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')"#)
+            .expect("valid HTML attr regex")
+    })
 }
 
-fn capture_attr_value(attr_re: &Regex, tag: &str) -> Option<String> {
-    let caps = attr_re.captures(tag)?;
-    caps.get(1)
-        .or_else(|| caps.get(2))
-        .map(|m| m.as_str().to_string())
+fn extract_attr_value<'a>(tag: &'a str, attr_name: &str) -> Option<&'a str> {
+    attr_re().captures_iter(tag).find_map(|caps| {
+        caps.get(1)
+            .filter(|m| m.as_str().eq_ignore_ascii_case(attr_name))
+            .and_then(|_| caps.get(2).or_else(|| caps.get(3)))
+            .map(|m| m.as_str())
+    })
 }
 
-fn extract_attr_value(tag: &str, attr_name: &str) -> Option<String> {
-    let attr_re = build_attr_regex(attr_name)?;
-    capture_attr_value(&attr_re, tag)
-}
-
-pub(crate) fn extract_input_tag_by_attr(
-    html: &str,
+pub(crate) fn extract_input_tag_by_attr<'a>(
+    html: &'a str,
     attr_name: &str,
     attr_value: &str,
-) -> Option<String> {
-    let attr_re = build_attr_regex(attr_name)?;
-    for mat in input_tag_re().find_iter(html) {
-        let tag = mat.as_str();
-        if let Some(val) = capture_attr_value(&attr_re, tag) {
-            if val == attr_value {
-                return Some(tag.to_string());
-            }
-        }
-    }
-    None
+) -> Option<&'a str> {
+    input_tag_re()
+        .find_iter(html)
+        .map(|m| m.as_str())
+        .find(|tag| extract_attr_value(tag, attr_name) == Some(attr_value))
 }
 
 pub(crate) fn extract_hidden_inputs(html: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for mat in input_tag_re().find_iter(html) {
         let tag = mat.as_str();
-        let Some(kind) = extract_attr_value(tag, "type") else {
-            continue;
-        };
-        if !kind.eq_ignore_ascii_case("hidden") {
+        if !extract_attr_value(tag, "type").is_some_and(|k| k.eq_ignore_ascii_case("hidden")) {
             continue;
         }
-        let Some(name) = extract_attr_value(tag, "name") else {
+        let Some(name) = extract_attr_value(tag, "name").filter(|n| !n.is_empty()) else {
             continue;
         };
-        if name.is_empty() {
-            continue;
-        }
         let value = extract_attr_value(tag, "value").unwrap_or_default();
-        out.push((name, value));
+        out.push((name.to_string(), value.to_string()));
     }
     out
 }
 
 pub(crate) fn extract_hidden_input(html: &str, field_name: &str) -> Option<String> {
     let tag = extract_input_tag_by_attr(html, "name", field_name)?;
-    extract_attr_value(&tag, "value")
+    extract_attr_value(tag, "value").map(str::to_string)
 }
 
 fn extract_sms_tail(html: &str) -> String {
@@ -136,10 +114,11 @@ fn extract_sms_tail(html: &str) -> String {
 
 pub(crate) fn detect_sms_challenge(html: &str, login_url: &str) -> Option<PendingSmsChallenge> {
     let pm1_tag = extract_input_tag_by_attr(html, "id", "PM1")?;
-    let sms_field_name = extract_attr_value(&pm1_tag, "name")
-        .map(|s| s.trim().to_string())
+    let sms_field_name = extract_attr_value(pm1_tag, "name")
+        .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "PM1".into());
+        .unwrap_or("PM1")
+        .to_string();
     let hidden_fields = extract_hidden_inputs(html);
     let phone_tail = extract_sms_tail(html);
     Some(PendingSmsChallenge {
@@ -174,7 +153,7 @@ fn random_param() -> String {
     format!("{r:.16}")
 }
 
-fn value_to_trimmed_string(value: &Value) -> String {
+pub(crate) fn value_to_trimmed_string(value: &Value) -> String {
     match value {
         Value::String(s) => s.trim().to_string(),
         Value::Number(n) => n.to_string(),
@@ -232,18 +211,45 @@ pub(crate) fn parse_mobile_login_response(data: &Value) -> Result<MobileLoginOut
     Ok(MobileLoginOutcome::Success { redirect_url })
 }
 
-async fn read_json_value(
+async fn handle_cas_post_response(
     resp: reqwest::Response,
     pin_failure: &PinFailureSlot,
+    allow_root_404: bool,
+    pending_sms: &mut Option<PendingSmsChallenge>,
+    check_wrong_password: bool,
     label: &str,
-) -> Result<Value, IwutError> {
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| map_reqwest_error(e, pin_failure, &format!("{label} body read failed")))?;
-    serde_json::from_str(&body).map_err(|e| IwutError::Parse {
-        detail: format!("{label} JSON parse failed: {e}"),
-    })
+) -> Result<(), IwutError> {
+    let status = resp.status();
+    let final_url = resp.url().clone();
+    ensure_allowed_whut_url(final_url.as_str())?;
+
+    if final_url.as_str().starts_with(CAS_LOGIN_BASE) {
+        if !status.is_success() {
+            return Err(IwutError::Network {
+                detail: format!("{label} returned HTTP {status}"),
+            });
+        }
+        let body = resp.text().await.map_err(|e| {
+            map_reqwest_error(e, pin_failure, &format!("{label} response read failed"))
+        })?;
+        if check_wrong_password && is_wrong_password_html(&body) {
+            return Err(IwutError::InvalidCredentials);
+        }
+        if let Some(challenge) = detect_sms_challenge(&body, final_url.as_str()) {
+            let phone_tail = challenge.phone_tail.clone();
+            *pending_sms = Some(challenge);
+            return Err(IwutError::SmsVerificationRequired { phone_tail });
+        }
+        return Err(IwutError::InvalidCredentials);
+    }
+
+    if status.is_success() || is_recoverable_root_404(&final_url, status, allow_root_404) {
+        Ok(())
+    } else {
+        Err(IwutError::Network {
+            detail: format!("{label} redirect returned HTTP {status}"),
+        })
+    }
 }
 
 pub async fn cas_login_for_service(
@@ -317,29 +323,16 @@ pub async fn cas_login_for_service_opts(
     let event_id = extract_hidden_input(&login_html, "_eventId").unwrap_or_else(|| "submit".into());
 
     // 2. Fetch ephemeral RSA public key from CAS.
-    pin_failure.take();
-    let rsa_http = client
-        .post(CAS_RSA_URL)
-        .send()
-        .await
-        .map_err(|e| map_reqwest_error(e, pin_failure, "CAS RSA fetch failed"))?;
-    ensure_allowed_whut_url(rsa_http.url().as_str())?;
-    if !rsa_http.status().is_success() {
-        return Err(IwutError::Network {
-            detail: format!("CAS RSA returned HTTP {}", rsa_http.status()),
-        });
-    }
-    let rsa_text = rsa_http
-        .text()
-        .await
-        .map_err(|e| map_reqwest_error(e, pin_failure, "CAS RSA body read failed"))?;
-    let rsa_resp: RsaResponse = serde_json::from_str(&rsa_text).map_err(|e| IwutError::Parse {
-        detail: format!("CAS RSA JSON parse failed: {e}"),
-    })?;
+    let rsa_json = send_whut_json(client.post(CAS_RSA_URL), pin_failure, "CAS RSA").await?;
+    let public_key = rsa_json["publicKey"]
+        .as_str()
+        .ok_or_else(|| IwutError::Parse {
+            detail: "CAS RSA JSON missing publicKey".into(),
+        })?;
 
     // 3. Encrypt strictly per live login_whut.js: ul, pl RSA-encrypted; rsa left empty.
-    let ul = encrypt_cas_rsa(&creds.username, &rsa_resp.public_key)?;
-    let pl = encrypt_cas_rsa(&creds.password, &rsa_resp.public_key)?;
+    let ul = encrypt_cas_rsa(&creds.username, public_key)?;
+    let pl = encrypt_cas_rsa(&creds.password, public_key)?;
 
     // 4. Submit encrypted login form and follow CAS ticket redirect into target WUT service.
     pin_failure.take();
@@ -359,38 +352,8 @@ pub async fn cas_login_for_service_opts(
         .await
         .map_err(|e| map_reqwest_error(e, pin_failure, "CAS POST failed"))?;
 
-    let status = resp.status();
-    let final_url = resp.url().clone();
-    ensure_allowed_whut_url(final_url.as_str())?;
-
-    if final_url.as_str().starts_with(CAS_LOGIN_BASE) {
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| map_reqwest_error(e, pin_failure, "CAS response read failed"))?;
-        if !status.is_success() {
-            return Err(IwutError::Network {
-                detail: format!("CAS login returned HTTP {status}"),
-            });
-        }
-        if is_wrong_password_html(&body) {
-            return Err(IwutError::InvalidCredentials);
-        }
-        if let Some(challenge) = detect_sms_challenge(&body, final_url.as_str()) {
-            let phone_tail = challenge.phone_tail.clone();
-            *pending_sms = Some(challenge);
-            return Err(IwutError::SmsVerificationRequired { phone_tail });
-        }
-        return Err(IwutError::InvalidCredentials);
-    }
-
-    if status.is_success() || is_recoverable_root_404(&final_url, status, allow_root_404) {
-        Ok(())
-    } else {
-        Err(IwutError::Network {
-            detail: format!("CAS login redirect returned HTTP {status}"),
-        })
-    }
+    handle_cas_post_response(resp, pin_failure, allow_root_404, pending_sms, true, "CAS login")
+        .await
 }
 
 pub async fn cas_submit_sms_code(
@@ -421,35 +384,7 @@ pub async fn cas_submit_sms_code(
         .await
         .map_err(|e| map_reqwest_error(e, pin_failure, "CAS SMS POST failed"))?;
 
-    let status = resp.status();
-    let final_url = resp.url().clone();
-    ensure_allowed_whut_url(final_url.as_str())?;
-
-    if final_url.as_str().starts_with(CAS_LOGIN_BASE) {
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| map_reqwest_error(e, pin_failure, "CAS SMS response read failed"))?;
-        if !status.is_success() {
-            return Err(IwutError::Network {
-                detail: format!("CAS SMS returned HTTP {status}"),
-            });
-        }
-        if let Some(next_challenge) = detect_sms_challenge(&body, final_url.as_str()) {
-            let phone_tail = next_challenge.phone_tail.clone();
-            *pending_sms = Some(next_challenge);
-            return Err(IwutError::SmsVerificationRequired { phone_tail });
-        }
-        return Err(IwutError::InvalidCredentials);
-    }
-
-    if status.is_success() || is_recoverable_root_404(&final_url, status, allow_root_404) {
-        Ok(())
-    } else {
-        Err(IwutError::Network {
-            detail: format!("CAS SMS redirect returned HTTP {status}"),
-        })
-    }
+    handle_cas_post_response(resp, pin_failure, allow_root_404, pending_sms, false, "CAS SMS").await
 }
 
 pub async fn cas_fetch_mobile_captcha(
@@ -483,26 +418,17 @@ pub async fn cas_send_mobile_sms(
     captcha: &str,
 ) -> Result<(), IwutError> {
     let random = random_param();
-    pin_failure.take();
-    let resp = client
-        .post(CAS_MOBILE_URL)
-        .form(&[
+    let data = send_whut_json(
+        client.post(CAS_MOBILE_URL).form(&[
             ("method", "sendMobileCode"),
             ("sendConfirm", captcha.trim()),
             ("mobile", mobile.trim()),
             ("random", random.as_str()),
-        ])
-        .send()
-        .await
-        .map_err(|e| map_reqwest_error(e, pin_failure, "CAS sendMobileCode failed"))?;
-    let status = resp.status();
-    ensure_allowed_whut_url(resp.url().as_str())?;
-    if !status.is_success() {
-        return Err(IwutError::Network {
-            detail: format!("CAS sendMobileCode returned HTTP {status}"),
-        });
-    }
-    let data = read_json_value(resp, pin_failure, "CAS sendMobileCode").await?;
+        ]),
+        pin_failure,
+        "CAS sendMobileCode",
+    )
+    .await?;
     if result_flag(&data) == Some(false) {
         let detail = data
             .get("error")
@@ -539,22 +465,12 @@ pub async fn cas_login_mobile(
         form.push(("account", acc));
     }
 
-    pin_failure.take();
-    let resp = client
-        .post(CAS_MOBILE_URL)
-        .form(&form)
-        .send()
-        .await
-        .map_err(|e| map_reqwest_error(e, pin_failure, "CAS mobile login failed"))?;
-    let status = resp.status();
-    ensure_allowed_whut_url(resp.url().as_str())?;
-    if !status.is_success() {
-        return Err(IwutError::Network {
-            detail: format!("CAS mobile login returned HTTP {status}"),
-        });
-    }
-
-    let data = read_json_value(resp, pin_failure, "CAS mobile login").await?;
+    let data = send_whut_json(
+        client.post(CAS_MOBILE_URL).form(&form),
+        pin_failure,
+        "CAS mobile login",
+    )
+    .await?;
     match parse_mobile_login_response(&data)? {
         MobileLoginOutcome::AccountSelectionRequired { accounts } => {
             Err(IwutError::MobileAccountSelectionRequired { accounts })
@@ -563,7 +479,6 @@ pub async fn cas_login_mobile(
         MobileLoginOutcome::Success {
             redirect_url: Some(redirect_url),
         } => {
-            ensure_allowed_whut_url(&redirect_url)?;
             pin_failure.take();
             let follow_resp = client
                 .get(&redirect_url)
@@ -618,9 +533,7 @@ mod tests {
             Some("submit")
         );
         assert_eq!(
-            extract_input_tag_by_attr(multiline, "name", "execution")
-                .as_deref()
-                .map(|s| s.contains("e2s3")),
+            extract_input_tag_by_attr(multiline, "name", "execution").map(|s| s.contains("e2s3")),
             Some(true)
         );
 

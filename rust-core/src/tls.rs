@@ -135,6 +135,40 @@ pub fn map_reqwest_error(
     }
 }
 
+pub(crate) async fn send_whut_json_keep_pin(
+    req: reqwest::RequestBuilder,
+    pin_failure: &PinFailureSlot,
+    label: &str,
+) -> Result<serde_json::Value, IwutError> {
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| map_reqwest_error(e, pin_failure, label))?;
+    ensure_allowed_whut_url(resp.url().as_str())?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(IwutError::Network {
+            detail: format!("{label} returned HTTP {status}"),
+        });
+    }
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| map_reqwest_error(e, pin_failure, &format!("{label} read failed")))?;
+    serde_json::from_str(&body).map_err(|e| IwutError::Parse {
+        detail: format!("{label} JSON parse failed: {e}"),
+    })
+}
+
+pub(crate) async fn send_whut_json(
+    req: reqwest::RequestBuilder,
+    pin_failure: &PinFailureSlot,
+    label: &str,
+) -> Result<serde_json::Value, IwutError> {
+    pin_failure.take();
+    send_whut_json_keep_pin(req, pin_failure, label).await
+}
+
 #[derive(Debug)]
 struct WutPinnedVerifier {
     inner: Arc<WebPkiServerVerifier>,
@@ -293,13 +327,6 @@ impl ServerCertVerifier for WutPinnedVerifier {
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         self.inner.supported_verify_schemes()
     }
-}
-
-pub fn build_wut_http_client(
-    strict_pinning: bool,
-    pin_failure: Arc<PinFailureSlot>,
-) -> Result<reqwest::Client, IwutError> {
-    Ok(build_wut_http_client_with_jar(strict_pinning, pin_failure)?.0)
 }
 
 pub fn build_wut_http_client_with_jar(
@@ -551,7 +578,9 @@ RnIx
 
         // Re-record and verify map_reqwest_error yields CertificatePinMismatch
         slot.record("jwxt.whut.edu.cn".into());
-        let client = build_wut_http_client(true, Arc::clone(&slot)).expect("build client");
+        let client = build_wut_http_client_with_jar(true, Arc::clone(&slot))
+            .expect("build client")
+            .0;
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("runtime");

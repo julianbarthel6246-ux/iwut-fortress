@@ -3,8 +3,8 @@ package dev.iwut.fortress.ui.campus
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.net.toUri
 import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
@@ -77,7 +77,7 @@ object OfficialPortals {
 
     fun launchOfficialPortal(context: Context, rawUrl: String): Boolean {
         if (!isAllowedOfficialPortalUrl(rawUrl)) return false
-        val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return false
+        val uri = rawUrl.toUri()
         val customTabsLaunched = runCatching {
             val intent = CustomTabsIntent.Builder()
                 .setShowTitle(true)

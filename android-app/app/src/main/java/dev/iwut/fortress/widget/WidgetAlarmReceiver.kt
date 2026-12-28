@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.glance.appwidget.updateAll
 import dev.iwut.fortress.data.CourseEntity
+import dev.iwut.fortress.util.runCatchingCancellable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -21,7 +22,7 @@ class WidgetAlarmReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                updateWidgetsAndSchedule(appContext)
+                runCatchingCancellable { updateWidgetsAndSchedule(appContext) }
             } finally {
                 pendingResult.finish()
             }
@@ -42,15 +43,15 @@ class WidgetAlarmReceiver : BroadcastReceiver() {
         suspend fun resetAll(context: Context) {
             val appContext = context.applicationContext
             cancelAlarm(appContext)
-            runCatching { ScheduleSmallWidget().updateAll(appContext) }
-            runCatching { ScheduleMediumWidget().updateAll(appContext) }
+            runCatchingCancellable { ScheduleSmallWidget().updateAll(appContext) }
+            runCatchingCancellable { ScheduleMediumWidget().updateAll(appContext) }
         }
 
         suspend fun updateWidgetsAndSchedule(context: Context) {
             val appContext = context.applicationContext
             val snapshot = ScheduleWidgetData.loadSnapshot(appContext)
-            runCatching { ScheduleSmallWidget().updateAll(appContext) }
-            runCatching { ScheduleMediumWidget().updateAll(appContext) }
+            runCatchingCancellable { ScheduleSmallWidget().updateAll(appContext) }
+            runCatchingCancellable { ScheduleMediumWidget().updateAll(appContext) }
             scheduleAlarmAt(appContext, snapshot.nextRefreshEpochMs)
         }
 

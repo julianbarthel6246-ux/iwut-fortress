@@ -1,8 +1,5 @@
 package dev.iwut.fortress.ui.security
 
-import android.security.keystore.KeyPermanentlyInvalidatedException
-import androidx.biometric.BiometricManager
-import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,13 +33,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import dev.iwut.fortress.security.LockState
 import dev.iwut.fortress.security.SessionLockManager
 import dev.iwut.fortress.security.StrongBoxVault
 import dev.iwut.fortress.security.VaultBiometricInvalidatedException
 import dev.iwut.fortress.security.VaultDecryptionException
+import dev.iwut.fortress.ui.components.launchBiometricPrompt
 import kotlinx.coroutines.launch
 
 /**
@@ -69,9 +66,6 @@ fun BiometricLockOverlay(
         } catch (_: VaultBiometricInvalidatedException) {
             scope.launch { sessionLock.markBiometricInvalidated() }
             return
-        } catch (_: KeyPermanentlyInvalidatedException) {
-            scope.launch { sessionLock.markBiometricInvalidated() }
-            return
         } catch (e: Exception) {
             errorMessage = e.message ?: "无法初始化硬件解密器"
             return
@@ -82,53 +76,25 @@ fun BiometricLockOverlay(
             return
         }
 
-        val executor = ContextCompat.getMainExecutor(activity)
-        val callback = object : BiometricPrompt.AuthenticationCallback() {
-            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                val authedCipher = result.cryptoObject?.cipher
-                if (authedCipher == null) {
-                    errorMessage = "未获得硬件授权的解密凭据"
-                    return
-                }
+        launchBiometricPrompt(
+            activity = activity,
+            cipher = cipher,
+            title = "解锁 iWUT Fortress",
+            subtitle = "仅支持强生物识别（BIOMETRIC_STRONG）",
+            missingCipherMessage = "未获得硬件授权的解密凭据",
+            onAuthenticated = { authedCipher ->
                 try {
                     val kek = vault.unlockSessionKek(authedCipher)
                     errorMessage = null
                     sessionLock.unlock(kek)
                 } catch (_: VaultBiometricInvalidatedException) {
                     scope.launch { sessionLock.markBiometricInvalidated() }
-                } catch (_: KeyPermanentlyInvalidatedException) {
-                    scope.launch { sessionLock.markBiometricInvalidated() }
                 } catch (e: VaultDecryptionException) {
                     errorMessage = e.message ?: "会话密钥解封失败"
                 }
-            }
-
-            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                if (errorCode != BiometricPrompt.ERROR_USER_CANCELED &&
-                    errorCode != BiometricPrompt.ERROR_NEGATIVE_BUTTON
-                ) {
-                    errorMessage = errString.toString()
-                }
-            }
-
-            override fun onAuthenticationFailed() {
-                errorMessage = "生物识别未通过，请重试"
-            }
-        }
-
-        val promptInfo = BiometricPrompt.PromptInfo.Builder()
-            .setTitle("解锁 iWUT Fortress")
-            .setSubtitle("仅支持强生物识别（BIOMETRIC_STRONG）")
-            .setNegativeButtonText("取消")
-            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
-            .build()
-
-        runCatching {
-            BiometricPrompt(activity, executor, callback)
-                .authenticate(promptInfo, BiometricPrompt.CryptoObject(cipher))
-        }.onFailure { err ->
-            errorMessage = err.message ?: "无法唤起强生物识别验证"
-        }
+            },
+            onError = { errorMessage = it },
+        )
     }
 
     LaunchedEffect(lockState) {

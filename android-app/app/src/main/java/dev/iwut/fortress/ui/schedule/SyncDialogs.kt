@@ -9,7 +9,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -44,7 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import java.nio.CharBuffer
+import dev.iwut.fortress.security.withEncodedCredentials
 import java.util.Arrays
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -200,17 +199,9 @@ fun SyncBottomSheet(
                                 when {
                                     hasUser && hasPass -> {
                                         casInputError = null
-                                        val userChars = trimmedUser.toCharArray()
-                                        val passChars = casPass.toCharArray()
+                                        val rawPass = casPass
                                         casPass = ""
-                                        val userBytes = encodeAndZeroChars(userChars)
-                                        val passBytes = encodeAndZeroChars(passChars)
-                                        try {
-                                            onSyncAcademic(userBytes, passBytes)
-                                        } finally {
-                                            Arrays.fill(userBytes, 0.toByte())
-                                            Arrays.fill(passBytes, 0.toByte())
-                                        }
+                                        withEncodedCredentials(trimmedUser, rawPass, onSyncAcademic)
                                     }
                                     hasUser || hasPass -> {
                                         casInputError = "请同时填写学号/账号和密码"
@@ -549,16 +540,10 @@ private fun LabCaptchaSection(
                         when {
                             hasUser && hasPass -> {
                                 labInputError = null
-                                val userChars = trimmedUser.toCharArray()
-                                val passChars = labPass.toCharArray()
+                                val rawPass = labPass
                                 labPass = ""
-                                val userBytes = encodeAndZeroChars(userChars)
-                                val passBytes = encodeAndZeroChars(passChars)
-                                try {
+                                withEncodedCredentials(trimmedUser, rawPass) { userBytes, passBytes ->
                                     onSubmit(userBytes, passBytes, captchaKey, captchaCode)
-                                } finally {
-                                    Arrays.fill(userBytes, 0.toByte())
-                                    Arrays.fill(passBytes, 0.toByte())
                                 }
                             }
                             hasUser || hasPass -> {
@@ -582,17 +567,6 @@ private fun LabCaptchaSection(
             }
         }
     }
-}
-
-private fun encodeAndZeroChars(chars: CharArray): ByteArray {
-    val byteBuffer = Charsets.UTF_8.encode(CharBuffer.wrap(chars))
-    val out = ByteArray(byteBuffer.remaining())
-    byteBuffer.get(out)
-    if (byteBuffer.hasArray()) {
-        Arrays.fill(byteBuffer.array(), 0.toByte())
-    }
-    Arrays.fill(chars, '\u0000')
-    return out
 }
 
 private fun decodeDataUriBitmap(dataUri: String): Bitmap? = runCatching {

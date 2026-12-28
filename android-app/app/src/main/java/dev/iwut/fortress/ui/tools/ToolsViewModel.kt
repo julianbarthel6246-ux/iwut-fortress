@@ -16,9 +16,11 @@ import dev.iwut.fortress.data.CourseEntity
 import dev.iwut.fortress.data.ExamEntity
 import dev.iwut.fortress.data.PaletteEntity
 import dev.iwut.fortress.dnd.CourseDndScheduler
+import dev.iwut.fortress.dnd.CourseDndStatus
 import dev.iwut.fortress.notification.CampusTime
 import dev.iwut.fortress.notification.ReminderScheduler
 import dev.iwut.fortress.security.PanicWipeManager
+import dev.iwut.fortress.util.runCatchingCancellable
 import dev.iwut.fortress.widget.WidgetAlarmReceiver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,8 +39,7 @@ data class ToolsUiState(
     val courses: List<CourseEntity> = emptyList(),
     val exams: List<ExamEntity> = emptyList(),
     val termStartDate: String = "",
-    val dndStatus: Map<String, Boolean> = emptyMap(),
-    val exactAlarmAccess: Boolean = false,
+    val dndStatus: CourseDndStatus = CourseDndStatus(),
     val notificationsGranted: Boolean = false,
     val calendarPermissionGranted: Boolean = false,
     val writableCalendars: List<WritableCalendar> = emptyList(),
@@ -75,7 +76,7 @@ class ToolsViewModel(
                     previousJson == null -> {
                         lastAppliedSyncedCalendarIdsJson = resolved.syncedCalendarIdsJson
                         if (!userModifiedCalendarSelection) {
-                            parseSyncedCalendarIds(resolved.syncedCalendarIdsJson)
+                            CalendarSyncManager.parseSyncedCalendarIds(resolved.syncedCalendarIdsJson)
                                 .ifEmpty { setOf(CalendarSyncManager.LOCAL_CALENDAR_ID) }
                         } else {
                             null
@@ -84,7 +85,7 @@ class ToolsViewModel(
                     resolved.syncedCalendarIdsJson != previousJson -> {
                         lastAppliedSyncedCalendarIdsJson = resolved.syncedCalendarIdsJson
                         userModifiedCalendarSelection = false
-                        parseSyncedCalendarIds(resolved.syncedCalendarIdsJson)
+                        CalendarSyncManager.parseSyncedCalendarIds(resolved.syncedCalendarIdsJson)
                             .ifEmpty { setOf(CalendarSyncManager.LOCAL_CALENDAR_ID) }
                     }
                     else -> null
@@ -116,7 +117,6 @@ class ToolsViewModel(
 
     fun refreshSystemPermissions() {
         val dndStatus = CourseDndScheduler.status(appContext)
-        val exactAlarm = CourseDndScheduler.hasExactAlarmAccess(appContext)
         val notifGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(
                 appContext,
@@ -134,7 +134,6 @@ class ToolsViewModel(
         _uiState.update {
             it.copy(
                 dndStatus = dndStatus,
-                exactAlarmAccess = exactAlarm,
                 notificationsGranted = notifGranted,
                 calendarPermissionGranted = calGranted,
                 writableCalendars = writable,
@@ -156,7 +155,7 @@ class ToolsViewModel(
 
     fun selectPalette(name: String) {
         viewModelScope.launch {
-            runCatching { repository.selectPalette(name) }
+            runCatchingCancellable { repository.selectPalette(name) }
                 .onFailure { err -> showError(err.message ?: "切换配色失败") }
         }
     }
@@ -173,7 +172,7 @@ class ToolsViewModel(
             return
         }
         viewModelScope.launch {
-            runCatching {
+            runCatchingCancellable {
                 val existing = repository.dao.getAllPalettes().firstOrNull { it.name == name }
                 if (existing?.isBuiltin == true) {
                     error("不可覆盖内置配色名称")
@@ -199,7 +198,7 @@ class ToolsViewModel(
 
     fun deleteCustomPalette(name: String) {
         viewModelScope.launch {
-            runCatching {
+            runCatchingCancellable {
                 repository.dao.deleteCustomPalette(name)
                 val remaining = repository.dao.getAllPalettes()
                 if (remaining.none { it.isSelected }) {
@@ -227,9 +226,7 @@ class ToolsViewModel(
             withContext(Dispatchers.IO) {
                 val dir = File(appContext.filesDir, PanicWipeManager.WALLPAPERS_DIR)
                 if (dir.exists()) {
-                    dir.listFiles()?.forEach { file ->
-                        runCatching { file.delete() }
-                    }
+                    dir.listFiles()?.forEach { it.delete() }
                 }
             }
             updateSettingsInternal { it.copy(wallpaperUri = null) }
@@ -384,7 +381,7 @@ class ToolsViewModel(
 
     private suspend fun updateSettingsInternal(
         transform: (AppSettingsEntity) -> AppSettingsEntity,
-    ): AppSettingsEntity? = runCatching {
+    ): AppSettingsEntity? = runCatchingCancellable {
         val current = repository.getSettings()
         val next = transform(current)
         repository.updateSettings(next)
@@ -403,15 +400,6 @@ class ToolsViewModel(
             termStart = state.termStartDate,
         )
     }
-
-    private fun parseSyncedCalendarIds(json: String): Set<Long> = runCatching {
-        val arr = JSONArray(json)
-        buildSet {
-            for (i in 0 until arr.length()) {
-                add(arr.getLong(i))
-            }
-        }
-    }.getOrDefault(emptySet())
 
     class Factory(
         private val appContext: Context,

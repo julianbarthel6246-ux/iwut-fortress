@@ -30,7 +30,7 @@ const MAX_COLORS: usize = 32;
 const MAX_OVERRIDES: usize = 128;
 
 // Matches ECMA-262 encodeURIComponent unescaped set: A-Za-z0-9-_.!~*'()
-const URI_COMPONENT_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
+pub(crate) const URI_COMPONENT_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'_')
     .remove(b'.')

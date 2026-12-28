@@ -4,10 +4,10 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.core.net.toUri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -44,18 +44,15 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -75,9 +72,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -87,6 +82,10 @@ import dev.iwut.fortress.calendar.CalendarSyncManager
 import dev.iwut.fortress.data.PaletteEntity
 import dev.iwut.fortress.qr.QrCodec
 import dev.iwut.fortress.security.PanicWipeManager
+import dev.iwut.fortress.ui.components.QrSharePreviewContent
+import dev.iwut.fortress.ui.components.SettingToggleRow
+import dev.iwut.fortress.ui.components.StatusBanner
+import dev.iwut.fortress.ui.components.decodeSampledBitmap
 import dev.iwut.fortress.ui.parsePaletteColor
 import dev.iwut.fortress.ui.parsePaletteColorsJson
 import dev.iwut.fortress.ui.parsePaletteOverridesJson
@@ -141,7 +140,7 @@ fun ToolsScreen(
         previewBitmap = if (uriStr.isNullOrBlank()) {
             null
         } else {
-            withContext(Dispatchers.IO) { decodePreviewBitmap(context, uriStr) }
+            withContext(Dispatchers.IO) { decodeSampledBitmap(context, uriStr.toUri(), maxDim = 480) }
         }
     }
 
@@ -212,42 +211,14 @@ fun ToolsScreen(
             },
         )
 
-        val feedback = uiState.feedbackMessage
-        val error = uiState.errorMessage
-        if (feedback != null || error != null) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                color = if (error != null) {
-                    MaterialTheme.colorScheme.errorContainer
-                } else {
-                    MaterialTheme.colorScheme.secondaryContainer
-                },
-                shape = RoundedCornerShape(10.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = error ?: feedback.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (error != null) {
-                            MaterialTheme.colorScheme.onErrorContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSecondaryContainer
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = viewModel::clearMessages) {
-                        Text("关闭")
-                    }
-                }
-            }
+        val bannerMessage = uiState.errorMessage ?: uiState.feedbackMessage
+        if (bannerMessage != null) {
+            StatusBanner(
+                message = bannerMessage,
+                isError = uiState.errorMessage != null,
+                onDismiss = viewModel::clearMessages,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
         }
 
         LazyColumn(
@@ -382,7 +353,7 @@ fun ToolsScreen(
                             valueRange = 0f..24f,
                         )
 
-                        ToggleRow(
+                        SettingToggleRow(
                             title = "始终显示午间与傍晚节次",
                             subtitle = "展开第 6、7、13 节（关闭时仅在该时段有课时显示）",
                             checked = uiState.settings.showMiddaySections,
@@ -417,17 +388,17 @@ fun ToolsScreen(
                             )
                             PermissionBadge(
                                 label = "精准闹钟",
-                                granted = uiState.exactAlarmAccess,
+                                granted = uiState.dndStatus.exactAlarmAccess,
                             )
                         }
 
-                        if (!uiState.exactAlarmAccess && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        if (!uiState.dndStatus.exactAlarmAccess && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             OutlinedButton(onClick = { openExactAlarmSettings(context) }) {
                                 Text("前往授予精准闹钟权限")
                             }
                         }
 
-                        ToggleRow(
+                        SettingToggleRow(
                             title = "课前倒计时提醒",
                             subtitle = "未来 14 天内本地定时唤醒（零后台联网）",
                             checked = uiState.settings.courseReminderEnabled,
@@ -463,7 +434,7 @@ fun ToolsScreen(
 
                         HorizontalDivider()
 
-                        ToggleRow(
+                        SettingToggleRow(
                             title = "考试提醒",
                             subtitle = "考前一天 22:00 与考前 1 小时提醒（UTC+8）",
                             checked = uiState.settings.examReminderEnabled,
@@ -482,9 +453,9 @@ fun ToolsScreen(
 
             // --- 3. Auto-DND ---
             item {
-                val policyAccess = uiState.dndStatus["policyAccess"] == true
-                val exactAccess = uiState.dndStatus["exactAlarmAccess"] == true
-                val ruleEnabled = uiState.dndStatus["ruleEnabled"] == true
+                val policyAccess = uiState.dndStatus.policyAccess
+                val exactAccess = uiState.dndStatus.exactAlarmAccess
+                val ruleEnabled = uiState.dndStatus.ruleEnabled
 
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -516,7 +487,7 @@ fun ToolsScreen(
                             PermissionBadge(label = "系统规则启用", granted = ruleEnabled)
                         }
 
-                        ToggleRow(
+                        SettingToggleRow(
                             title = "启用上课自动勿扰",
                             subtitle = "上课时段自动切换至优先勿扰，下课自动恢复",
                             checked = uiState.settings.courseDndEnabled,
@@ -663,7 +634,7 @@ fun ToolsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
 
-                        ToggleRow(
+                        SettingToggleRow(
                             title = "小组件隐私遮罩",
                             subtitle = "在桌面上隐藏课程名称与教室详情",
                             checked = uiState.settings.widgetPrivacyMask,
@@ -858,9 +829,7 @@ private fun PaletteQrShareDialog(
     palette: PaletteEntity,
     onDismiss: () -> Unit,
 ) {
-    val clipboard = LocalClipboardManager.current
     var shareState by remember(palette) { mutableStateOf<Result<Pair<String, Bitmap>>?>(null) }
-    var copied by remember { mutableStateOf(false) }
 
     // Off-main-thread encoding + ZXing QR generation.
     LaunchedEffect(palette) {
@@ -886,55 +855,11 @@ private fun PaletteQrShareDialog(
         onDismissRequest = onDismiss,
         title = { Text("分享配色「${palette.name}」") },
         text = {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                val current = shareState
-                when {
-                    current == null -> {
-                        Box(
-                            modifier = Modifier.size(200.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            CircularProgressIndicator()
-                        }
-                        Text(
-                            text = "正在生成离线分享二维码…",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    current.isSuccess -> {
-                        val (url, bmp) = current.getOrThrow()
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = "配色分享二维码",
-                            modifier = Modifier
-                                .size(220.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color.White)
-                                .padding(8.dp),
-                        )
-                        OutlinedButton(
-                            onClick = {
-                                clipboard.setText(AnnotatedString(url))
-                                copied = true
-                            },
-                        ) {
-                            Text(if (copied) "已复制链接" else "复制分享链接")
-                        }
-                    }
-                    else -> {
-                        Text(
-                            text = current.exceptionOrNull()?.message ?: "二维码生成失败",
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                }
-            }
+            QrSharePreviewContent(
+                shareState = shareState,
+                contentDescription = "配色分享二维码",
+                clipboardLabel = "iWUT Fortress 配色分享",
+            )
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
@@ -1030,30 +955,6 @@ private fun CreateCustomPaletteDialog(
 }
 
 @Composable
-private fun ToggleRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 12.dp),
-        ) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
-    }
-}
-
-@Composable
 private fun PermissionBadge(label: String, granted: Boolean) {
     Surface(
         color = if (granted) {
@@ -1111,7 +1012,7 @@ private fun openExactAlarmSettings(context: Context) {
         runCatching {
             val intent = Intent(
                 Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
-                Uri.parse("package:${context.packageName}"),
+                "package:${context.packageName}".toUri(),
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(intent)
         }
@@ -1121,11 +1022,12 @@ private fun openExactAlarmSettings(context: Context) {
 private fun copyWallpaperToPrivateStorage(context: Context, pickedUri: Uri): String? {
     val dir = File(context.filesDir, PanicWipeManager.WALLPAPERS_DIR).apply { mkdirs() }
     val stamp = System.currentTimeMillis()
+    val prefix = ToolsViewModel.WALLPAPER_FILE_PREFIX
     var suffix = 0
-    var targetFile = File(dir, "bg_${stamp}.img")
+    var targetFile = File(dir, "$prefix${stamp}.img")
     while (targetFile.exists()) {
         suffix += 1
-        targetFile = File(dir, "bg_${stamp}_${suffix}.img")
+        targetFile = File(dir, "$prefix${stamp}_${suffix}.img")
     }
     val tempFile = File(dir, "${targetFile.nameWithoutExtension}.tmp")
     return try {
@@ -1138,30 +1040,13 @@ private fun copyWallpaperToPrivateStorage(context: Context, pickedUri: Uri): Str
         check(tempFile.renameTo(targetFile)) { "Wallpaper rename failed" }
         // Clean up older wallpaper files only after the new file is atomically in place.
         dir.listFiles()?.forEach { file ->
-            if (file != targetFile && (file.name == "bg.img" || (file.name.startsWith("bg_") && file.name.endsWith(".img")))) {
-                runCatching { file.delete() }
+            if (file != targetFile && (file.name == "bg.img" || (file.name.startsWith(prefix) && file.name.endsWith(".img")))) {
+                file.delete()
             }
         }
         Uri.fromFile(targetFile).toString()
     } catch (_: Exception) {
-        runCatching { tempFile.delete() }
+        tempFile.delete()
         null
     }
 }
-
-private fun decodePreviewBitmap(context: Context, uriString: String): Bitmap? = runCatching {
-    val uri = Uri.parse(uriString)
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    context.contentResolver.openInputStream(uri)?.use { stream ->
-        BitmapFactory.decodeStream(stream, null, bounds)
-    } ?: return null
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-    var sampleSize = 1
-    while (bounds.outWidth / sampleSize > 480 || bounds.outHeight / sampleSize > 480) {
-        sampleSize *= 2
-    }
-    val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-    context.contentResolver.openInputStream(uri)?.use { stream ->
-        BitmapFactory.decodeStream(stream, null, opts)
-    }
-}.getOrNull()

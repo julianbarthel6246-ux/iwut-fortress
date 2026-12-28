@@ -1,7 +1,6 @@
 package dev.iwut.fortress.ui.security
 
 import androidx.biometric.BiometricManager
-import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -32,7 +31,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -50,15 +48,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.iwut.fortress.security.KeyBackend
 import dev.iwut.fortress.security.StrongBoxVault
-import java.nio.CharBuffer
-import java.util.Arrays
+import dev.iwut.fortress.security.withEncodedCredentials
+import dev.iwut.fortress.ui.components.SettingToggleRow
+import dev.iwut.fortress.ui.components.StatusBanner
+import dev.iwut.fortress.ui.components.launchBiometricPrompt
 
 private enum class CredentialTarget(val title: String, val accountLabel: String, val hint: String) {
     CAS("智慧理工大（CAS）", "学号 / 统一认证账号", "用于教务课表、成绩与考试直连同步，开启生物识别锁时受 Tier-2 会话密钥保护。"),
@@ -108,42 +107,15 @@ fun SecurityScreen(
                 viewModel.showError(err.message ?: "无法初始化生物识别硬件密钥")
                 return
             }
-        val executor = ContextCompat.getMainExecutor(activity)
-        val callback = object : BiometricPrompt.AuthenticationCallback() {
-            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                val authedCipher = result.cryptoObject?.cipher
-                if (authedCipher == null) {
-                    viewModel.showError("未取得硬件授权的加密器")
-                    return
-                }
-                viewModel.enableBiometricLock(authedCipher)
-            }
-
-            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                if (errorCode != BiometricPrompt.ERROR_USER_CANCELED &&
-                    errorCode != BiometricPrompt.ERROR_NEGATIVE_BUTTON
-                ) {
-                    viewModel.showError(errString.toString())
-                }
-            }
-
-            override fun onAuthenticationFailed() {
-                viewModel.showError("生物识别未通过，请重试")
-            }
-        }
-        val promptInfo = BiometricPrompt.PromptInfo.Builder()
-            .setTitle("启用强生物识别硬件锁")
-            .setSubtitle("仅使用 BIOMETRIC_STRONG 绑定 Tier-2 密钥")
-            .setNegativeButtonText("取消")
-            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
-            .build()
-
-        runCatching {
-            BiometricPrompt(activity, executor, callback)
-                .authenticate(promptInfo, BiometricPrompt.CryptoObject(cipher))
-        }.onFailure { err ->
-            viewModel.showError(err.message ?: "无法唤起强生物识别")
-        }
+        launchBiometricPrompt(
+            activity = activity,
+            cipher = cipher,
+            title = "启用强生物识别硬件锁",
+            subtitle = "仅使用 BIOMETRIC_STRONG 绑定 Tier-2 密钥",
+            missingCipherMessage = "未取得硬件授权的加密器",
+            onAuthenticated = viewModel::enableBiometricLock,
+            onError = viewModel::showError,
+        )
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -157,42 +129,14 @@ fun SecurityScreen(
             },
         )
 
-        val feedback = uiState.feedbackMessage
-        val error = uiState.errorMessage
-        if (feedback != null || error != null) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                color = if (error != null) {
-                    MaterialTheme.colorScheme.errorContainer
-                } else {
-                    MaterialTheme.colorScheme.secondaryContainer
-                },
-                shape = RoundedCornerShape(10.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = error ?: feedback.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (error != null) {
-                            MaterialTheme.colorScheme.onErrorContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSecondaryContainer
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = viewModel::clearMessages) {
-                        Text("关闭")
-                    }
-                }
-            }
+        val bannerMessage = uiState.errorMessage ?: uiState.feedbackMessage
+        if (bannerMessage != null) {
+            StatusBanner(
+                message = bannerMessage,
+                isError = uiState.errorMessage != null,
+                onDismiss = viewModel::clearMessages,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
         }
 
         LazyColumn(
@@ -254,7 +198,7 @@ fun SecurityScreen(
 
                         HorizontalDivider()
 
-                        SecurityToggleRow(
+                        SettingToggleRow(
                             title = "严格 DigiCert OV + SPKI 证书锁定",
                             subtitle = "验证学校服务器证书链与公钥指纹，防止校园网中间人劫持",
                             checked = uiState.settings.strictTlsPinning,
@@ -292,7 +236,7 @@ fun SecurityScreen(
                             )
                         }
 
-                        SecurityToggleRow(
+                        SettingToggleRow(
                             title = "强生物识别硬件锁",
                             subtitle = if (uiState.biometricLockEnabled) {
                                 "后台 60 秒自动擦除内存会话密钥（无弱识别与 PIN 回退）"
@@ -314,7 +258,7 @@ fun SecurityScreen(
 
                         HorizontalDivider()
 
-                        SecurityToggleRow(
+                        SettingToggleRow(
                             title = "FLAG_SECURE 防截屏防录屏",
                             subtitle = "默认开启，阻止系统截图、录屏与最近任务缩略图泄密",
                             checked = uiState.settings.flagSecureEnabled,
@@ -323,7 +267,7 @@ fun SecurityScreen(
 
                         HorizontalDivider()
 
-                        SecurityToggleRow(
+                        SettingToggleRow(
                             title = "小组件隐私遮罩",
                             subtitle = "桌面小组件中隐藏真实课程名称与教室",
                             checked = uiState.settings.widgetPrivacyMask,
@@ -554,36 +498,6 @@ private fun AuditRow(
 }
 
 @Composable
-private fun SecurityToggleRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    enabled: Boolean = true,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Switch(
-            checked = checked,
-            enabled = enabled,
-            onCheckedChange = onCheckedChange,
-        )
-    }
-}
-
-@Composable
 private fun CredentialVaultCard(
     target: CredentialTarget,
     isSaved: Boolean,
@@ -735,16 +649,10 @@ private fun CredentialBindingDialog(
                         inputError = "账号和密码均不能为空"
                         return@Button
                     }
-                    val userChars = trimmedUser.toCharArray()
-                    val passChars = password.toCharArray()
+                    val rawPassword = password
                     password = ""
-                    val userBytes = encodeAndZeroChars(userChars)
-                    val passBytes = encodeAndZeroChars(passChars)
-                    try {
+                    withEncodedCredentials(trimmedUser, rawPassword) { userBytes, passBytes ->
                         onSave(userBytes, passBytes)
-                    } finally {
-                        Arrays.fill(userBytes, 0.toByte())
-                        Arrays.fill(passBytes, 0.toByte())
                     }
                 },
             ) {
@@ -752,17 +660,6 @@ private fun CredentialBindingDialog(
             }
         },
     )
-}
-
-private fun encodeAndZeroChars(chars: CharArray): ByteArray {
-    val byteBuffer = Charsets.UTF_8.encode(CharBuffer.wrap(chars))
-    val out = ByteArray(byteBuffer.remaining())
-    byteBuffer.get(out)
-    if (byteBuffer.hasArray()) {
-        Arrays.fill(byteBuffer.array(), 0.toByte())
-    }
-    Arrays.fill(chars, '\u0000')
-    return out
 }
 
 private fun explainBiometricUnavailable(status: Int): String = when (status) {

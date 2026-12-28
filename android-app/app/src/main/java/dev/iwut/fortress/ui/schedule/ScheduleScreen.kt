@@ -30,7 +30,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -44,7 +43,6 @@ import dev.iwut.fortress.qr.QrScannerScreen
 import dev.iwut.fortress.ui.ScheduleGrid
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -53,7 +51,6 @@ fun ScheduleScreen(
     viewModel: ScheduleViewModel,
     modifier: Modifier = Modifier,
 ) {
-    val scope = rememberCoroutineScope()
     val pagerState = rememberPagerState(
         initialPage = (uiState.selectedWeek - 1).coerceIn(0, CampusTime.MAX_WEEK - 1),
         pageCount = { CampusTime.MAX_WEEK },
@@ -193,13 +190,8 @@ fun ScheduleScreen(
         WeekPickerBottomSheet(
             selectedWeek = uiState.selectedWeek,
             currentActualWeek = uiState.currentActualWeek,
-            onSelectWeek = { week ->
-                viewModel.selectWeek(week)
-                scope.launch {
-                    pagerState.animateScrollToPage((week - 1).coerceIn(0, CampusTime.MAX_WEEK - 1))
-                }
-            },
-            onJumpToCurrent = { viewModel.jumpToCurrentWeek() },
+            onSelectWeek = viewModel::selectWeek,
+            onJumpToCurrent = viewModel::jumpToCurrentWeek,
             onDismiss = { showWeekPicker = false },
         )
     }

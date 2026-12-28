@@ -38,10 +38,6 @@ impl SecretCredentials {
         };
         Ok(Self { username, password })
     }
-
-    pub fn new(username: String, password: String) -> Self {
-        Self { username, password }
-    }
 }
 
 /// Encrypts a field with the WUT CAS RSA public key using RSAES-PKCS1-v1_5,

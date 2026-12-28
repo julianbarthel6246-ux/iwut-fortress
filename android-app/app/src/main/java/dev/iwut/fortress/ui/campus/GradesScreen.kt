@@ -33,7 +33,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -46,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import dev.iwut.fortress.data.GradeEntity
+import dev.iwut.fortress.ui.components.StatusBanner
 import uniffi.iwut_core.GradeSummary
 import java.util.Locale
 
@@ -418,60 +418,18 @@ internal fun CampusSyncBanner(
     modifier: Modifier = Modifier,
 ) {
     when (syncState) {
-        is CampusSyncState.Success -> {
-            Surface(
-                modifier = modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 6.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer,
-                shape = RoundedCornerShape(10.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = syncState.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = onDismiss) {
-                        Text("关闭")
-                    }
-                }
-            }
-        }
-        is CampusSyncState.Error -> {
-            Surface(
-                modifier = modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 6.dp),
-                color = MaterialTheme.colorScheme.errorContainer,
-                shape = RoundedCornerShape(10.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = syncState.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = onDismiss) {
-                        Text("关闭")
-                    }
-                }
-            }
-        }
+        is CampusSyncState.Success -> StatusBanner(
+            message = syncState.message,
+            isError = false,
+            onDismiss = onDismiss,
+            modifier = modifier.padding(bottom = 6.dp),
+        )
+        is CampusSyncState.Error -> StatusBanner(
+            message = syncState.message,
+            isError = true,
+            onDismiss = onDismiss,
+            modifier = modifier.padding(bottom = 6.dp),
+        )
         else -> Unit
     }
 }

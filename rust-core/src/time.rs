@@ -149,6 +149,17 @@ pub fn section_range_from_time_range(start_min: u16, end_min: u16) -> Option<(u8
     first.map(|f| (f, last))
 }
 
+/// Maps a 13-section timetable index (used by graduate & lab portals) onto the
+/// 16-section undergraduate/display grid.
+pub fn map_13_to_16_section(n: u8) -> Option<u8> {
+    match n {
+        1..=5 => Some(n),
+        6..=10 => Some(n + 2),
+        11..=13 => Some(n + 3),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,5 +221,13 @@ mod tests {
         assert_eq!(section_range_from_time_range(830, 840), None);
         assert_eq!(section_range_from_time_range(600, 600), None);
         assert_eq!(section_range_from_time_range(1300, 1360), None);
+
+        assert_eq!(map_13_to_16_section(0), None);
+        assert_eq!(map_13_to_16_section(5), Some(5));
+        assert_eq!(map_13_to_16_section(6), Some(8));
+        assert_eq!(map_13_to_16_section(10), Some(12));
+        assert_eq!(map_13_to_16_section(11), Some(14));
+        assert_eq!(map_13_to_16_section(13), Some(16));
+        assert_eq!(map_13_to_16_section(14), None);
     }
 }

@@ -241,8 +241,6 @@ internal fun parseDetailLines(detailJson: String): List<String> = runCatching {
     }.take(8)
 }.getOrDefault(emptyList())
 
-private val DETAIL_WEEKDAYS = arrayOf("", "周一", "周二", "周三", "周四", "周五", "周六", "周日")
-
 private fun formatDetailWeeks(weeksArray: JSONArray?): String {
     if (weeksArray == null || weeksArray.length() == 0) return ""
     val weeks = buildList {
@@ -271,7 +269,7 @@ private fun formatDetailWeeks(weeksArray: JSONArray?): String {
 
 private fun formatDetailMeeting(meeting: JSONObject): String {
     val day = meeting.optInt("day", 0)
-    val dayLabel = DETAIL_WEEKDAYS.getOrElse(day) { "周?" }
+    val dayLabel = CampusTime.dayLabel(day)
     val startTime = meeting.optNonBlankString("startTime")
     val endTime = meeting.optNonBlankString("endTime")
     val slotLabel = if (startTime != null && endTime != null) {

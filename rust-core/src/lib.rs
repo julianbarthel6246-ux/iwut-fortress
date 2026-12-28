@@ -47,23 +47,19 @@ impl SessionInner {
     }
 
     fn reset(&mut self, strict_pinning: bool) -> Result<(), IwutError> {
-        let pin_failure = Arc::new(PinFailureSlot::default());
-        let (client, jar) = build_wut_http_client_with_jar(strict_pinning, Arc::clone(&pin_failure))?;
-        self.client = client;
-        self.jar = jar;
-        self.pin_failure = pin_failure;
-        self.strict_pinning = strict_pinning;
-        self.pending_sms = None;
+        let mut next = Self::new(String::new(), strict_pinning)?;
+        next.visitor_id = std::mem::take(&mut self.visitor_id);
+        *self = next;
         Ok(())
     }
 }
 
 fn should_allow_root_404(service_url: &str) -> bool {
+    let talent_root = url::Url::parse(talent::TALENT_ROOT_URL).expect("valid TALENT_ROOT_URL");
     url::Url::parse(service_url).ok().is_some_and(|u| {
-        u.scheme() == "https"
-            && u.host_str()
-                .is_some_and(|h| h.eq_ignore_ascii_case("talent.whut.edu.cn"))
-            && u.path() == "/"
+        u.scheme() == talent_root.scheme()
+            && u.host_str() == talent_root.host_str()
+            && u.path() == talent_root.path()
             && u.query().is_none()
     })
 }

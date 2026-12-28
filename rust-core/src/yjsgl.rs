@@ -11,10 +11,10 @@ use serde_json::Value;
 
 use crate::cas::{cas_login_for_service, PendingSmsChallenge};
 use crate::crypto::SecretCredentials;
-use crate::jwxt::{clean_str, parse_exam_time};
+use crate::jwxt::{clean_str, parse_exam_time, verify_expected_student_id};
 use crate::models::{CourseItem, ExamItem, IwutError, TermSchedule};
-use crate::time::{epoch_ms_to_cst_ymd, MAX_SECTION, MAX_WEEK};
-use crate::tls::{ensure_allowed_whut_url, map_reqwest_error, PinFailureSlot};
+use crate::time::{epoch_ms_to_cst_ymd, map_13_to_16_section, MAX_SECTION, MAX_WEEK};
+use crate::tls::{ensure_allowed_whut_url, map_reqwest_error, send_whut_json, PinFailureSlot};
 
 pub const MASTER_CAS_SERVICE: &str =
     "https://yjsgl.whut.edu.cn/cas/CasLogin.ashx?redirectUrl=";
@@ -190,9 +190,6 @@ pub fn build_signed_ajax_request(
     let mut sign_parts: Vec<String> = merged
         .into_values()
         .map(|val| {
-            if val == "null" {
-                return String::new();
-            }
             let norm: String = val
                 .to_ascii_lowercase()
                 .chars()
@@ -226,19 +223,10 @@ pub fn parse_dotnet_date_cst(raw: &str) -> Option<String> {
     Some(epoch_ms_to_cst_ymd(ms))
 }
 
-fn map_master_section(n: u32) -> Option<u8> {
-    match n {
-        1..=5 => Some(n as u8),
-        6..=10 => Some((n + 2) as u8),
-        11..=13 => Some((n + 3) as u8),
-        _ => None,
-    }
-}
-
 fn parse_section_list(text: &str) -> Vec<u8> {
     let re = DIGITS_RE.get_or_init(|| Regex::new(r"\d+").expect("digits regex"));
     re.find_iter(text)
-        .filter_map(|m| m.as_str().parse::<u32>().ok().and_then(map_master_section))
+        .filter_map(|m| m.as_str().parse::<u8>().ok().and_then(map_13_to_16_section))
         .collect()
 }
 
@@ -278,8 +266,8 @@ fn parse_master_week_spans(week_text: &str) -> Vec<(u8, u8)> {
             continue;
         }
         match caps.get(3).map(|m| m.as_str()) {
-            Some("单周") | Some("双周") => {
-                let expected = usize::from(caps.get(3).map(|m| m.as_str()) == Some("单周"));
+            Some(parity @ ("单周" | "双周")) => {
+                let expected = usize::from(parity == "单周");
                 for w in ws..=we {
                     if w % 2 == expected {
                         spans.push((w as u8, w as u8));
@@ -473,7 +461,7 @@ pub fn parse_master_exam_response(
 }
 
 fn read_csrf_cookie(jar: &reqwest::cookie::Jar) -> Result<String, IwutError> {
-    let url = ensure_allowed_whut_url(MASTER_ORIGIN)?;
+    let url = url::Url::parse(MASTER_ORIGIN).expect("valid MASTER_ORIGIN");
     let header = jar.cookies(&url).ok_or_else(|| IwutError::Parse {
         detail: "missing yjsgl cookies after CAS login".into(),
     })?;
@@ -575,13 +563,7 @@ async fn ensure_master_session(
             detail: "missing UserID in getLoggedInUser".into(),
         });
     }
-    if let Some(exp) = expected_student_id.map(str::trim).filter(|s| !s.is_empty()) {
-        if student_id != exp {
-            return Err(IwutError::Parse {
-                detail: "session student_id mismatch".into(),
-            });
-        }
-    }
+    verify_expected_student_id(&student_id, expected_student_id)?;
 
     Ok((csrf, student_id, year, term, term_start))
 }
@@ -595,35 +577,17 @@ async fn yjs_ajax(
     raw_params: &[(&str, &str)],
 ) -> Result<Value, IwutError> {
     let signed = build_signed_ajax_request(uri_template, method, csrf_cookie, raw_params);
-    ensure_allowed_whut_url(&signed.url)?;
+    let url = url::Url::parse(&signed.url).expect("valid yjsgl ajax URL");
 
     let builder = match method {
-        "POST" => client.post(&signed.url).form(&signed.encoded_params),
-        _ => client.get(&signed.url).query(&signed.encoded_params),
+        "POST" => client.post(url).form(&signed.encoded_params),
+        _ => client.get(url).query(&signed.encoded_params),
     }
     .header("X-Requested-With", "XMLHttpRequest")
     .header("Accept", "application/json")
     .header("Referer", MASTER_MAIN_URL);
 
-    pin_failure.take();
-    let resp = builder
-        .send()
-        .await
-        .map_err(|e| map_reqwest_error(e, pin_failure, uri_template))?;
-    ensure_allowed_whut_url(resp.url().as_str())?;
-    let status = resp.status();
-    if !status.is_success() {
-        return Err(IwutError::Network {
-            detail: format!("{uri_template} returned HTTP {status}"),
-        });
-    }
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| map_reqwest_error(e, pin_failure, &format!("{uri_template} read failed")))?;
-    serde_json::from_str(&body).map_err(|e| IwutError::Parse {
-        detail: format!("{uri_template} JSON parse failed: {e}"),
-    })
+    send_whut_json(builder, pin_failure, uri_template).await
 }
 
 pub async fn fetch_master_schedule(

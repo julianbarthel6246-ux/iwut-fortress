@@ -6,8 +6,11 @@ use zeroize::Zeroizing;
 
 use crate::crypto::SecretCredentials;
 use crate::models::{CourseItem, IwutError, LabCaptcha};
-use crate::time::{parse_hhmm_minutes, parse_ymd_days, section_range_from_time_range, MAX_WEEK};
-use crate::tls::{ensure_allowed_whut_url, map_reqwest_error, PinFailureSlot};
+use crate::time::{
+    map_13_to_16_section, parse_hhmm_minutes, parse_ymd_days, section_range_from_time_range,
+    MAX_WEEK,
+};
+use crate::tls::{send_whut_json, PinFailureSlot};
 
 const LAB_API_BASE: &str = "https://syjx.whut.edu.cn/api/minipro";
 
@@ -19,26 +22,12 @@ async fn lab_request(
     label: &str,
     invalid_creds_on_reject: bool,
 ) -> Result<Value, IwutError> {
-    pin_failure.take();
-    let http_resp = req
-        .header("X-Requested-With", "XMLHttpRequest")
-        .send()
-        .await
-        .map_err(|e| map_reqwest_error(e, pin_failure, label))?;
-    ensure_allowed_whut_url(http_resp.url().as_str())?;
-    let status = http_resp.status();
-    if !status.is_success() {
-        return Err(IwutError::Network {
-            detail: format!("{label} returned HTTP {status}"),
-        });
-    }
-    let body = http_resp
-        .text()
-        .await
-        .map_err(|e| map_reqwest_error(e, pin_failure, &format!("{label} read failed")))?;
-    let resp: Value = serde_json::from_str(&body).map_err(|e| IwutError::Parse {
-        detail: format!("{label} JSON parse failed: {e}"),
-    })?;
+    let mut resp = send_whut_json(
+        req.header("X-Requested-With", "XMLHttpRequest"),
+        pin_failure,
+        label,
+    )
+    .await?;
     if resp["status"].as_str() != Some("success") || resp["code"].as_i64() != Some(200) {
         if invalid_creds_on_reject {
             return Err(IwutError::InvalidCredentials);
@@ -51,7 +40,7 @@ async fn lab_request(
                 .to_string(),
         });
     }
-    Ok(resp["data"].clone())
+    Ok(resp["data"].take())
 }
 
 pub async fn fetch_lab_captcha(
@@ -201,13 +190,7 @@ pub fn parse_lab_projects(projects: &[Value], term_start_date: &str) -> Vec<Cour
 fn label_to_section(label: &str) -> Option<u8> {
     let trimmed = label.trim();
     if let Some(inner) = trimmed.strip_prefix('第').and_then(|s| s.strip_suffix('节')) {
-        let n: u8 = inner.parse().ok()?;
-        return match n {
-            1..=5 => Some(n),
-            6..=10 => Some(n + 2),
-            11..=13 => Some(n + 3),
-            _ => None,
-        };
+        return inner.parse::<u8>().ok().and_then(map_13_to_16_section);
     }
     if let Some(rest) = trimmed.strip_prefix("中课") {
         if rest.is_empty() || (rest.len() == 1 && rest.bytes().all(|b| b.is_ascii_digit())) {
@@ -227,7 +210,7 @@ fn parse_lab_class_time(
     term_start_date: &str,
 ) -> Option<(u8, u8, u8, u8, String, String)> {
     let re = LAB_TIME_RE.get_or_init(|| {
-        Regex::new(r"^(\d{4}-\d{1,2}-\d{1,2})\s+(.*?)\((\d{1,2}):(\d{2})-(\d{1,2}):(\d{2})\)")
+        Regex::new(r"^(\d{4}-\d{1,2}-\d{1,2})\s+(.*?)\((\d{1,2}:\d{2})-(\d{1,2}:\d{2})\)")
             .expect("valid lab time regex")
     });
     let caps = re.captures(class_time.trim())?;
@@ -242,10 +225,8 @@ fn parse_lab_class_time(
         return None;
     }
     let day = ((date_days + 3).rem_euclid(7) + 1) as u8;
-    let start_raw = format!("{}:{}", &caps[3], &caps[4]);
-    let end_raw = format!("{}:{}", &caps[5], &caps[6]);
-    let start_min = parse_hhmm_minutes(&start_raw)?;
-    let end_min = parse_hhmm_minutes(&end_raw)?;
+    let start_min = parse_hhmm_minutes(&caps[3])?;
+    let end_min = parse_hhmm_minutes(&caps[4])?;
 
     let labels: Vec<&str> = caps.get(2)?.as_str().trim().split('-').collect();
     let label_range = match (labels.first(), labels.last()) {

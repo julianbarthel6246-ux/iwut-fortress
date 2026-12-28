@@ -5,7 +5,7 @@ import dev.iwut.fortress.data.CourseEntity
 import dev.iwut.fortress.data.EncryptedDatabase
 import dev.iwut.fortress.notification.CampusTime
 import dev.iwut.fortress.security.StrongBoxVault
-import java.time.DayOfWeek
+import dev.iwut.fortress.util.runCatchingCancellable
 import java.time.Instant
 
 data class WidgetCourseSlot(
@@ -42,7 +42,7 @@ object ScheduleWidgetData {
         val todayDate = nowZdt.toLocalDate()
         val tomorrowDate = todayDate.plusDays(1)
         val dateLabel = "${todayDate.monthValue}月${todayDate.dayOfMonth}日"
-        val dayOfWeekLabel = chineseDayOfWeek(todayDate.dayOfWeek)
+        val dayOfWeekLabel = CampusTime.dayLabel(todayDate.dayOfWeek.value)
         val startDate = CampusTime.parseLocalDateStrict(termStart)
         val fallbackRefresh = CampusTime.nextShanghaiMidnightMs(nowMs)
 
@@ -67,60 +67,40 @@ object ScheduleWidgetData {
 
         data class TimedCourse(val slot: WidgetCourseSlot, val startMs: Long, val endMs: Long, val sectionStart: Int)
 
-        val upcomingToday = if (todayWeek in 1..CampusTime.MAX_WEEK) {
-            courses.mapNotNull { course ->
-                if (todayWeek !in course.weekStart..course.weekEnd || course.dayOfWeek != todayDay) {
+        fun coursesForDay(
+            week: Int,
+            dayOfWeek: Int,
+            isToday: Boolean,
+            minEndMs: Long?,
+        ): List<TimedCourse> {
+            if (week !in 1..CampusTime.MAX_WEEK) return emptyList()
+            return courses.mapNotNull { course ->
+                if (week !in course.weekStart..course.weekEnd || course.dayOfWeek != dayOfWeek) {
                     return@mapNotNull null
                 }
                 val (startStr, endStr) = CampusTime.resolveCourseTimes(course) ?: return@mapNotNull null
-                val startMs = CampusTime.termClassTimeMs(termStart, todayWeek, todayDay, startStr)
+                val startMs = CampusTime.termClassTimeMs(termStart, week, dayOfWeek, startStr)
                     ?: return@mapNotNull null
-                val endMs = CampusTime.termClassTimeMs(termStart, todayWeek, todayDay, endStr)
+                val endMs = CampusTime.termClassTimeMs(termStart, week, dayOfWeek, endStr)
                     ?: return@mapNotNull null
-                if (endMs <= nowMs) return@mapNotNull null
+                if (minEndMs != null && endMs <= minEndMs) return@mapNotNull null
                 TimedCourse(
                     slot = WidgetCourseSlot(
                         name = course.name,
                         room = course.room,
                         startTime = startStr,
                         endTime = endStr,
-                        isToday = true,
+                        isToday = isToday,
                     ),
                     startMs = startMs,
                     endMs = endMs,
                     sectionStart = course.sectionStart,
                 )
             }.sortedWith(compareBy<TimedCourse> { it.startMs }.thenBy { it.sectionStart })
-        } else {
-            emptyList()
         }
 
-        val tomorrowCourses = if (tomorrowWeek in 1..CampusTime.MAX_WEEK) {
-            courses.mapNotNull { course ->
-                if (tomorrowWeek !in course.weekStart..course.weekEnd || course.dayOfWeek != tomorrowDay) {
-                    return@mapNotNull null
-                }
-                val (startStr, endStr) = CampusTime.resolveCourseTimes(course) ?: return@mapNotNull null
-                val startMs = CampusTime.termClassTimeMs(termStart, tomorrowWeek, tomorrowDay, startStr)
-                    ?: return@mapNotNull null
-                val endMs = CampusTime.termClassTimeMs(termStart, tomorrowWeek, tomorrowDay, endStr)
-                    ?: return@mapNotNull null
-                TimedCourse(
-                    slot = WidgetCourseSlot(
-                        name = course.name,
-                        room = course.room,
-                        startTime = startStr,
-                        endTime = endStr,
-                        isToday = false,
-                    ),
-                    startMs = startMs,
-                    endMs = endMs,
-                    sectionStart = course.sectionStart,
-                )
-            }.sortedWith(compareBy<TimedCourse> { it.startMs }.thenBy { it.sectionStart })
-        } else {
-            emptyList()
-        }
+        val upcomingToday = coursesForDay(todayWeek, todayDay, isToday = true, minEndMs = nowMs)
+        val tomorrowCourses = coursesForDay(tomorrowWeek, tomorrowDay, isToday = false, minEndMs = null)
 
         val nextRefreshEpochMs = upcomingToday.minOfOrNull { it.endMs } ?: fallbackRefresh
         val exposedSlots = if (privacyMasked) {
@@ -160,7 +140,7 @@ object ScheduleWidgetData {
                 privacyMasked = false,
             )
         }
-        return runCatching {
+        return runCatchingCancellable {
             val vault = StrongBoxVault(appContext)
             val db = EncryptedDatabase.getInstance(appContext, vault)
             val dao = db.campusDao()
@@ -188,15 +168,5 @@ object ScheduleWidgetData {
         snapshot.todayRemainingCount > 0 -> "今日余 ${snapshot.todayRemainingCount} 节课 · 解锁查看"
         snapshot.tomorrowCount > 0 -> "明日 ${snapshot.tomorrowCount} 节课 · 解锁查看"
         else -> "今日无课 · 解锁查看"
-    }
-
-    private fun chineseDayOfWeek(day: DayOfWeek): String = when (day) {
-        DayOfWeek.MONDAY -> "周一"
-        DayOfWeek.TUESDAY -> "周二"
-        DayOfWeek.WEDNESDAY -> "周三"
-        DayOfWeek.THURSDAY -> "周四"
-        DayOfWeek.FRIDAY -> "周五"
-        DayOfWeek.SATURDAY -> "周六"
-        DayOfWeek.SUNDAY -> "周日"
     }
 }

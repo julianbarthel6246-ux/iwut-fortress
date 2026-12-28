@@ -53,6 +53,10 @@ object CampusTime {
     const val DAY_MS: Long = 86_400_000L
     const val HOUR_MS: Long = 3_600_000L
 
+    val DAY_LABELS: List<String> = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+    fun dayLabel(dayOfWeek: Int): String = DAY_LABELS.getOrElse(dayOfWeek - 1) { "周?" }
+
     /** Exact section schedule matching `rust-core/src/time.rs::SECTION_TIMES`. */
     val SECTION_TIMES: List<SectionTime> = listOf(
         SectionTime(1, "8:00", "8:45", 480, 525),

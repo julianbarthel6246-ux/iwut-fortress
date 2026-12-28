@@ -29,9 +29,6 @@ interface CampusDao {
     @Query("DELETE FROM courses")
     suspend fun deleteAllCourses()
 
-    @Query("DELETE FROM courses WHERE source = :source")
-    suspend fun deleteCoursesBySource(source: String)
-
     @Query("DELETE FROM courses WHERE name = :name")
     suspend fun deleteCoursesByName(name: String)
 
@@ -42,15 +39,9 @@ interface CampusDao {
     suspend fun insertCourses(items: List<CourseEntity>)
 
     @Transaction
-    suspend fun replaceImportedCoursesKeepingManualAndLab(dedupedCourses: List<CourseEntity>) {
+    suspend fun replaceAllCourses(courses: List<CourseEntity>) {
         deleteAllCourses()
-        insertCourses(dedupedCourses)
-    }
-
-    @Transaction
-    suspend fun replaceLabCoursesKeepingOthers(dedupedCourses: List<CourseEntity>) {
-        deleteAllCourses()
-        insertCourses(dedupedCourses)
+        insertCourses(courses)
     }
 
     @Transaction
@@ -62,9 +53,6 @@ interface CampusDao {
     }
 
     // --- Grades ---
-    @Query("SELECT * FROM grades ORDER BY term DESC, courseName")
-    suspend fun getAllGrades(): List<GradeEntity>
-
     @Query("SELECT * FROM grades ORDER BY term DESC, courseName")
     fun observeGrades(): Flow<List<GradeEntity>>
 

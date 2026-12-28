@@ -2,7 +2,7 @@ package dev.iwut.fortress.security
 
 import android.content.Context
 import dev.iwut.fortress.data.EncryptedDatabase
-import kotlinx.coroutines.CancellationException
+import dev.iwut.fortress.util.runCatchingCancellable
 import java.io.File
 
 class PanicWipeManager(
@@ -19,11 +19,11 @@ class PanicWipeManager(
         onCancelSystemIntegrations: suspend () -> Unit = defaultCancelSystemIntegrations,
     ) {
         // 1. Clear Rust in-memory session, then lock & zero Session KEK
-        runCatchingSuspend { clearRustSession() }
+        runCatchingCancellable { clearRustSession() }
         sessionLock.lockNow()
 
         // 2. Cancel alarms, notifications, WorkManager jobs, and DND rules
-        runCatchingSuspend { onCancelSystemIntegrations() }
+        runCatchingCancellable { onCancelSystemIntegrations() }
 
         // 3. Close Room singleton and remove SQLCipher DB files, local wallpapers, and shared QR cache
         EncryptedDatabase.closeAndResetInstance()
@@ -33,33 +33,17 @@ class PanicWipeManager(
             "${EncryptedDatabase.DATABASE_NAME}-shm",
             "${EncryptedDatabase.DATABASE_NAME}-journal",
         ).forEach { name ->
-            runCatching { appContext.getDatabasePath(name).delete() }
+            appContext.getDatabasePath(name).delete()
         }
-        val wallpaperDir = File(appContext.filesDir, WALLPAPERS_DIR)
-        if (wallpaperDir.exists()) {
-            runCatching { wallpaperDir.deleteRecursively() }
-        }
-        val sharedQrDir = File(appContext.cacheDir, SHARED_QR_DIR)
-        if (sharedQrDir.exists()) {
-            runCatching { sharedQrDir.deleteRecursively() }
-        }
+        File(appContext.filesDir, WALLPAPERS_DIR).deleteRecursively()
+        File(appContext.cacheDir, SHARED_QR_DIR).deleteRecursively()
 
         // 4. Destroy KeyStore keys and synchronously wipe SharedPreferences, then sync lock state
         vault.wipeAllKeysAndPrefs()
         sessionLock.refreshStateAfterDisableOrReset()
 
         // 5. Reset Glance widgets after DB & keys are gone so they render empty without recreating DB
-        runCatchingSuspend { defaultResetWidgetsAfterWipe() }
-    }
-
-    private suspend fun runCatchingSuspend(block: suspend () -> Unit) {
-        try {
-            block()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            // Best-effort cleanup step during panic wipe
-        }
+        runCatchingCancellable { defaultResetWidgetsAfterWipe() }
     }
 
     companion object {

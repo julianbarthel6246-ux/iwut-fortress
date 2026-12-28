@@ -126,13 +126,7 @@ fn evaluate_grade(grade: &GradeItem) -> Option<EvaluatedGrade<'_>> {
             .or(derived_gp)
     };
 
-    let earned_credit = if passed_non_gpa {
-        true
-    } else if let Some(gp) = effective_gp {
-        gp > 0.0
-    } else {
-        false
-    };
+    let earned_credit = passed_non_gpa || effective_gp.is_some_and(|gp| gp > 0.0);
 
     Some(EvaluatedGrade {
         term: grade.term.trim(),
@@ -180,6 +174,7 @@ fn is_better_attempt(candidate: &EvaluatedGrade<'_>, existing: &EvaluatedGrade<'
     candidate.term > existing.term
 }
 
+#[derive(Default)]
 struct Accumulator {
     gp_weighted: f64,
     gpa_credits: f64,
@@ -190,17 +185,6 @@ struct Accumulator {
 }
 
 impl Accumulator {
-    fn new() -> Self {
-        Self {
-            gp_weighted: 0.0,
-            gpa_credits: 0.0,
-            score_weighted: 0.0,
-            score_credits: 0.0,
-            total_credits: 0.0,
-            course_count: 0,
-        }
-    }
-
     fn push(&mut self, eval: &EvaluatedGrade<'_>) {
         if eval.earned_credit || eval.effective_gp.is_some() {
             self.course_count += 1;
@@ -248,7 +232,7 @@ pub fn compute_grade_summary(grades: &[GradeItem]) -> GradeSummary {
 
         by_term
             .entry(eval.term.to_string())
-            .or_insert_with(Accumulator::new)
+            .or_default()
             .push(&eval);
 
         let code = grade.course_code.trim();
@@ -273,7 +257,7 @@ pub fn compute_grade_summary(grades: &[GradeItem]) -> GradeSummary {
         }
     }
 
-    let mut overall = Accumulator::new();
+    let mut overall = Accumulator::default();
     for eval in best_by_course.values() {
         overall.push(eval);
     }
@@ -357,8 +341,7 @@ fn pad_hhmm(raw: &Option<String>) -> Option<String> {
 
 fn section_start_clock(section_start: u8) -> Option<&'static str> {
     SECTION_TIMES
-        .iter()
-        .find(|&&(sec, _, _, _, _)| sec == section_start)
+        .get(usize::from(section_start.checked_sub(1)?))
         .map(|&(_, start, _, _, _)| start)
 }
 
@@ -378,23 +361,21 @@ fn upcoming_by_course(
         {
             continue;
         }
-        let start_time = pad_hhmm(&course.start_time);
-        let end_time = pad_hhmm(&course.end_time);
-        let Some(clock) = start_time
-            .as_deref()
-            .or_else(|| section_start_clock(course.section_start))
-        else {
-            continue;
-        };
-
         let meeting = CourseMeeting {
             day: course.day_of_week,
             section_start: course.section_start,
             section_end: course.section_end,
-            start_time: start_time.clone(),
-            end_time,
+            start_time: pad_hhmm(&course.start_time),
+            end_time: pad_hhmm(&course.end_time),
             room: course.room.clone(),
             teacher: course.teacher.clone(),
+        };
+        let Some(clock) = meeting
+            .start_time
+            .as_deref()
+            .or_else(|| section_start_clock(course.section_start))
+        else {
+            continue;
         };
 
         let ws = course.week_start.max(1);
@@ -430,9 +411,6 @@ fn match_unique<F, A>(
 {
     let snapshot: Vec<Occurrence> = removed.iter().cloned().collect();
     for from in snapshot {
-        if !removed.contains(&from) {
-            continue;
-        }
         let mut matched_to: Option<Occurrence> = None;
         let mut ambiguous = false;
         for to in added.iter() {
@@ -502,19 +480,12 @@ fn format_slot(meeting: &CourseMeeting) -> String {
     }
 }
 
-fn room_or_placeholder(room: &str) -> &str {
-    if room.trim().is_empty() {
+fn or_placeholder(value: &str) -> &str {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
         "待定"
     } else {
-        room.trim()
-    }
-}
-
-fn teacher_or_placeholder(teacher: &str) -> &str {
-    if teacher.trim().is_empty() {
-        "待定"
-    } else {
-        teacher.trim()
+        trimmed
     }
 }
 
@@ -533,22 +504,22 @@ fn format_change_summary(change: &CourseChangeDetail) -> String {
                     if prev.room != curr.room && prev.teacher == curr.teacher {
                         format!(
                             "{weeks} 教室变更：{} → {}",
-                            room_or_placeholder(&prev.room),
-                            room_or_placeholder(&curr.room)
+                            or_placeholder(&prev.room),
+                            or_placeholder(&curr.room)
                         )
                     } else if prev.room == curr.room && prev.teacher != curr.teacher {
                         format!(
                             "{weeks} 教师变更：{} → {}",
-                            teacher_or_placeholder(&prev.teacher),
-                            teacher_or_placeholder(&curr.teacher)
+                            or_placeholder(&prev.teacher),
+                            or_placeholder(&curr.teacher)
                         )
                     } else {
                         format!(
                             "{weeks} 教室/教师变更：{}({}) → {}({})",
-                            room_or_placeholder(&prev.room),
-                            teacher_or_placeholder(&prev.teacher),
-                            room_or_placeholder(&curr.room),
-                            teacher_or_placeholder(&curr.teacher)
+                            or_placeholder(&prev.room),
+                            or_placeholder(&prev.teacher),
+                            or_placeholder(&curr.room),
+                            or_placeholder(&curr.teacher)
                         )
                     }
                 }
@@ -566,9 +537,9 @@ fn format_change_summary(change: &CourseChangeDetail) -> String {
                     format!(
                         "{weeks} 时间调整：{} {} → {} {}",
                         format_slot(prev),
-                        room_or_placeholder(&prev.room),
+                        or_placeholder(&prev.room),
                         format_slot(curr),
-                        room_or_placeholder(&curr.room)
+                        or_placeholder(&curr.room)
                     )
                 } else {
                     format!(
@@ -583,13 +554,13 @@ fn format_change_summary(change: &CourseChangeDetail) -> String {
             "{} 取消上课（{} {}）",
             format_weeks(&change.previous_weeks),
             format_slot(prev),
-            room_or_placeholder(&prev.room)
+            or_placeholder(&prev.room)
         ),
         (None, Some(curr)) => format!(
             "{} 新增上课（{} {}）",
             format_weeks(&change.current_weeks),
             format_slot(curr),
-            room_or_placeholder(&curr.room)
+            or_placeholder(&curr.room)
         ),
         (None, None) => String::new(),
     }
@@ -602,15 +573,15 @@ pub fn diff_course_changes(
     term_start: &str,
     now_ms: i64,
 ) -> Vec<CourseChangeNotice> {
-    let before = upcoming_by_course(previous, term_start, now_ms);
-    let after = upcoming_by_course(current, term_start, now_ms);
+    let mut before = upcoming_by_course(previous, term_start, now_ms);
+    let mut after = upcoming_by_course(current, term_start, now_ms);
 
     let all_courses: BTreeSet<String> = before.keys().chain(after.keys()).cloned().collect();
     let mut notices = Vec::new();
 
     for course_name in all_courses {
-        let old_set = before.get(&course_name).cloned().unwrap_or_default();
-        let mut new_set = after.get(&course_name).cloned().unwrap_or_default();
+        let old_set = before.remove(&course_name).unwrap_or_default();
+        let mut new_set = after.remove(&course_name).unwrap_or_default();
 
         let mut removed = BTreeSet::new();
         for occ in old_set {
@@ -620,21 +591,15 @@ pub fn diff_course_changes(
         }
         let mut added = new_set;
 
-        let mut changes: BTreeMap<(Option<CourseMeeting>, Option<CourseMeeting>), CourseChangeDetail> =
-            BTreeMap::new();
+        let mut changes: BTreeMap<_, (Vec<u8>, Vec<u8>)> = BTreeMap::new();
         let mut add_change = |from: Option<&Occurrence>, to: Option<&Occurrence>| {
             let key = (from.map(|o| o.meeting.clone()), to.map(|o| o.meeting.clone()));
-            let entry = changes.entry(key).or_insert_with(|| CourseChangeDetail {
-                previous: from.map(|o| o.meeting.clone()),
-                current: to.map(|o| o.meeting.clone()),
-                previous_weeks: Vec::new(),
-                current_weeks: Vec::new(),
-            });
+            let (prev_weeks, curr_weeks) = changes.entry(key).or_default();
             if let Some(f) = from {
-                entry.previous_weeks.push(f.week);
+                prev_weeks.push(f.week);
             }
             if let Some(t) = to {
-                entry.current_weeks.push(t.week);
+                curr_weeks.push(t.week);
             }
         };
 
@@ -664,12 +629,10 @@ pub fn diff_course_changes(
             &mut add_change,
         );
 
-        let leftover_removed: Vec<Occurrence> = removed.into_iter().collect();
-        for from in &leftover_removed {
+        for from in &removed {
             add_change(Some(from), None);
         }
-        let leftover_added: Vec<Occurrence> = added.into_iter().collect();
-        for to in &leftover_added {
+        for to in &added {
             add_change(None, Some(to));
         }
 
@@ -677,13 +640,23 @@ pub fn diff_course_changes(
             continue;
         }
 
-        let mut details: Vec<CourseChangeDetail> = changes.into_values().collect();
-        for d in &mut details {
-            d.previous_weeks.sort_unstable();
-            d.previous_weeks.dedup();
-            d.current_weeks.sort_unstable();
-            d.current_weeks.dedup();
-        }
+        let details: Vec<CourseChangeDetail> = changes
+            .into_iter()
+            .map(
+                |((previous, current), (mut previous_weeks, mut current_weeks))| {
+                    previous_weeks.sort_unstable();
+                    previous_weeks.dedup();
+                    current_weeks.sort_unstable();
+                    current_weeks.dedup();
+                    CourseChangeDetail {
+                        previous,
+                        current,
+                        previous_weeks,
+                        current_weeks,
+                    }
+                },
+            )
+            .collect();
 
         let summary = details
             .iter()

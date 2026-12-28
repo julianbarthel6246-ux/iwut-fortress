@@ -26,9 +26,27 @@ data class DayColumnHeader(
     val isToday: Boolean,
 )
 
+data class ResolvedPalette(
+    val colors: List<Color> = emptyList(),
+    val overrides: Map<String, Color> = emptyMap(),
+) {
+    companion object {
+        fun from(palette: PaletteEntity?): ResolvedPalette {
+            if (palette == null) return ResolvedPalette()
+            val parsedColors = parsePaletteColorsJson(palette.colorsJson)
+                .mapNotNull { parsePaletteColor(it) }
+            val parsedOverrides = buildMap {
+                parsePaletteOverridesJson(palette.overridesJson).forEach { (courseName, raw) ->
+                    parsePaletteColor(raw)?.let { put(courseName, it) }
+                }
+            }
+            return ResolvedPalette(colors = parsedColors, overrides = parsedOverrides)
+        }
+    }
+}
+
 private val CORE_SECTIONS: List<Int> = listOf(1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 14, 15, 16)
 private val COLLAPSIBLE_SECTIONS: Set<Int> = setOf(6, 7, 13)
-private val DAY_LABELS: List<String> = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
 private val FALLBACK_CARD_COLORS: List<Color> = listOf(
     Color(0xFF5B9BD5),
@@ -69,32 +87,30 @@ fun groupOverlappingCourses(courses: List<CourseEntity>, week: Int): List<Course
         var clusterEnd = sorted.first().sectionEnd
         val bucket = mutableListOf(sorted.first())
 
+        fun flushBucket() {
+            bucket.sortWith(compareBy<CourseEntity> { it.sectionStart }.thenBy { it.name }.thenBy { it.id })
+            result += CourseSlotCluster(
+                dayOfWeek = day,
+                sectionStart = clusterStart,
+                sectionEnd = clusterEnd,
+                courses = bucket.toList(),
+            )
+            bucket.clear()
+        }
+
         for (index in 1 until sorted.size) {
             val next = sorted[index]
-            if (next.sectionStart <= clusterEnd && clusterStart <= next.sectionEnd) {
+            if (next.sectionStart <= clusterEnd) {
                 clusterEnd = maxOf(clusterEnd, next.sectionEnd)
                 bucket += next
             } else {
-                bucket.sortWith(compareBy<CourseEntity> { it.sectionStart }.thenBy { it.name }.thenBy { it.id })
-                result += CourseSlotCluster(
-                    dayOfWeek = day,
-                    sectionStart = clusterStart,
-                    sectionEnd = clusterEnd,
-                    courses = bucket.toList(),
-                )
-                bucket.clear()
+                flushBucket()
                 clusterStart = next.sectionStart
                 clusterEnd = next.sectionEnd
                 bucket += next
             }
         }
-        bucket.sortWith(compareBy<CourseEntity> { it.sectionStart }.thenBy { it.name }.thenBy { it.id })
-        result += CourseSlotCluster(
-            dayOfWeek = day,
-            sectionStart = clusterStart,
-            sectionEnd = clusterEnd,
-            courses = bucket.toList(),
-        )
+        flushBucket()
     }
     return result
 }
@@ -152,7 +168,7 @@ fun buildWeekHeaders(
         val date: LocalDate? = startDate?.plusDays((week - 1) * 7L + (day - 1))
         DayColumnHeader(
             dayOfWeek = day,
-            shortLabel = DAY_LABELS[day - 1],
+            shortLabel = CampusTime.dayLabel(day),
             dateLabel = date?.let { "${it.monthValue}/${it.dayOfMonth}" }.orEmpty(),
             isToday = date == today,
         )
@@ -193,23 +209,14 @@ fun currentTimeRowPosition(
 
 fun resolveCourseColor(
     courseName: String,
-    palette: PaletteEntity?,
+    palette: ResolvedPalette,
     cardOpacity: Float,
 ): Color {
     val opacity = cardOpacity.coerceIn(0.2f, 1f)
-    if (palette != null) {
-        val overrides = parsePaletteOverridesJson(palette.overridesJson)
-        overrides[courseName]?.let { raw ->
-            parsePaletteColor(raw, opacityOverride = opacity)?.let { return it }
-        }
-        val colors = parsePaletteColorsJson(palette.colorsJson)
-        if (colors.isNotEmpty()) {
-            val idx = (courseName.hashCode() and 0x7fffffff) % colors.size
-            parsePaletteColor(colors[idx], opacityOverride = opacity)?.let { return it }
-        }
-    }
-    val idx = (courseName.hashCode() and 0x7fffffff) % FALLBACK_CARD_COLORS.size
-    return FALLBACK_CARD_COLORS[idx].copy(alpha = opacity)
+    palette.overrides[courseName]?.let { return it.copy(alpha = opacity) }
+    val pool = palette.colors.ifEmpty { FALLBACK_CARD_COLORS }
+    val idx = (courseName.hashCode() and 0x7fffffff) % pool.size
+    return pool[idx].copy(alpha = opacity)
 }
 
 /**

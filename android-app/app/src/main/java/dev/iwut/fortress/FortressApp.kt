@@ -13,6 +13,7 @@ import dev.iwut.fortress.notification.ReminderScheduler
 import dev.iwut.fortress.security.PanicWipeManager
 import dev.iwut.fortress.security.SessionLockManager
 import dev.iwut.fortress.security.StrongBoxVault
+import dev.iwut.fortress.util.runCatchingCancellable
 import dev.iwut.fortress.widget.WidgetAlarmReceiver
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -60,7 +61,7 @@ class FortressApp : Application(), Configuration.Provider {
                 runCatching { ReminderScheduler.cancelAll(this@FortressApp) }
                 runCatching { CourseDndScheduler.clearAll(this@FortressApp) }
                 runCatching { WidgetAlarmReceiver.cancelAlarm(this@FortressApp) }
-                runCatching {
+                runCatchingCancellable {
                     withContext(Dispatchers.IO) {
                         CalendarSyncManager.clearSynced(this@FortressApp)
                     }
@@ -81,11 +82,6 @@ class FortressApp : Application(), Configuration.Provider {
             attachSessionLock = { sessionLock.attachToProcessLifecycle() },
             scheduleRefreshWorker = { ReminderRefreshWorker.schedulePeriodic(this) },
         )
-    }
-
-    /** Must be invoked off the main thread (loads SQLCipher + initializes KeyStore key). */
-    suspend fun getDatabase(): EncryptedDatabase = withContext(Dispatchers.IO) {
-        EncryptedDatabase.getInstance(this@FortressApp, vault)
     }
 
     /** Lazily constructs the Rust-backed repository off the main thread. */
@@ -110,10 +106,6 @@ class FortressApp : Application(), Configuration.Provider {
                 }
             }
         }
-
-    fun resetCachedRepository() {
-        activeRepository = null
-    }
 
     companion object {
         /**

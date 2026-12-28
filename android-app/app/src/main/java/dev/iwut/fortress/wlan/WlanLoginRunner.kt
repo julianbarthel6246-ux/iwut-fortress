@@ -3,6 +3,7 @@ package dev.iwut.fortress.wlan
 import android.content.Context
 import android.widget.Toast
 import dev.iwut.fortress.security.StrongBoxVault
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -88,6 +89,8 @@ object WlanLoginRunner {
                     passBytes?.let { Arrays.fill(it, 0.toByte()) }
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             _state.value = WlanRunState.NetworkError
             WlanResult(WlanStatus.NETWORK_ERROR, e.message)

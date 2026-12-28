@@ -54,6 +54,7 @@ import dev.iwut.fortress.ui.security.SecurityScreen
 import dev.iwut.fortress.ui.security.SecurityViewModel
 import dev.iwut.fortress.ui.tools.ToolsScreen
 import dev.iwut.fortress.ui.tools.ToolsViewModel
+import dev.iwut.fortress.util.runCatchingCancellable
 import dev.iwut.fortress.widget.WidgetAlarmReceiver
 import dev.iwut.fortress.wlan.WlanLoginRunner
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -147,7 +148,7 @@ private fun FortressRoot(
     val pendingDeepLink by pendingDeepLinkFlow.collectAsState()
 
     LaunchedEffect(repoGeneration) {
-        runCatching { app.getRepository() }
+        runCatchingCancellable { app.getRepository() }
             .onSuccess { repository = it }
             .onFailure { err -> initError = err.message ?: "安全存储初始化失败" }
     }
@@ -169,12 +170,7 @@ private fun FortressRoot(
                 }
             }
         } else {
-            val scheduleMutatedCallback: suspend (
-                courses: List<dev.iwut.fortress.data.CourseEntity>,
-                exams: List<dev.iwut.fortress.data.ExamEntity>,
-                settings: dev.iwut.fortress.data.AppSettingsEntity,
-                termStart: String,
-            ) -> Unit = { courses, exams, settings, termStart ->
+            val scheduleMutatedCallback: ScheduleMutationCallback = { courses, exams, settings, termStart ->
                 ReminderScheduler.rescheduleAll(app, courses, exams, settings, termStart)
                 val intervals = CampusTime.buildCourseDndIntervals(
                     courses = courses,

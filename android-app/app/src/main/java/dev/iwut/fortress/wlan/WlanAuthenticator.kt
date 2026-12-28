@@ -4,7 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.net.Uri
+import androidx.core.net.toUri
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.Dns
@@ -99,7 +99,7 @@ class WlanAuthenticator(context: Context) {
             .build()
         client.newCall(req).execute().use { resp ->
             val location = resp.header("Location") ?: return null
-            val uri = Uri.parse(location)
+            val uri = location.toUri()
             if (uri.host != GATEWAY_HOST) return null
             val nasId = uri.getQueryParameter("nasId")
                 ?: uri.lastPathSegment?.takeIf { it.isNotBlank() }
@@ -169,15 +169,17 @@ class WlanAuthenticator(context: Context) {
         nasId: String,
         switchIp: String,
     ): ByteArray {
-        val out = WipeableByteArrayOutputStream(usernameBytes.size + passwordBytes.size + 128)
+        val nasBytes = nasId.toByteArray(Charsets.UTF_8)
+        val switchBytes = switchIp.toByteArray(Charsets.UTF_8)
+        val out = WipeableByteArrayOutputStream(
+            (usernameBytes.size + passwordBytes.size + nasBytes.size + switchBytes.size) * 3 + 128,
+        )
         fun appendField(name: String, rawValue: ByteArray, first: Boolean = false) {
             if (!first) out.write('&'.code)
             out.write(name.toByteArray(Charsets.US_ASCII))
             out.write('='.code)
             writePercentEncoded(out, rawValue)
         }
-        val nasBytes = nasId.toByteArray(Charsets.UTF_8)
-        val switchBytes = switchIp.toByteArray(Charsets.UTF_8)
         val empty = ByteArray(0)
         try {
             appendField("username", usernameBytes, first = true)

@@ -7,11 +7,16 @@ import dev.iwut.fortress.data.AcademicNotificationEntity
 import dev.iwut.fortress.data.AppSettingsEntity
 import dev.iwut.fortress.data.CampusRepository
 import dev.iwut.fortress.data.CourseEntity
-import dev.iwut.fortress.data.ExamEntity
 import dev.iwut.fortress.data.PaletteEntity
 import dev.iwut.fortress.data.UserProfileEntity
 import dev.iwut.fortress.notification.CampusTime
 import dev.iwut.fortress.sandbox.IsolatedShareResult
+import dev.iwut.fortress.security.launchWithCredentials
+import dev.iwut.fortress.ui.ScheduleMutationCallback
+import dev.iwut.fortress.ui.dispatchScheduleMutated
+import dev.iwut.fortress.ui.formatFriendlyError
+import dev.iwut.fortress.util.runCatchingCancellable
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,7 +25,6 @@ import kotlinx.coroutines.launch
 import uniffi.iwut_core.IwutException
 import uniffi.iwut_core.LabCaptcha
 import uniffi.iwut_core.MobileAccountOption
-import java.util.Arrays
 
 enum class PendingSyncAction {
     BIND_PROFILE,
@@ -108,12 +112,7 @@ data class ScheduleUiState(
 class ScheduleViewModel(
     private val repository: CampusRepository,
     private val parseShare: suspend (String) -> IsolatedShareResult,
-    private val onScheduleMutated: suspend (
-        courses: List<CourseEntity>,
-        exams: List<ExamEntity>,
-        settings: AppSettingsEntity,
-        termStart: String,
-    ) -> Unit = { _, _, _, _ -> },
+    private val onScheduleMutated: ScheduleMutationCallback = { _, _, _, _ -> },
     private val onShowChanges: (List<AcademicNotificationEntity>) -> Unit = {},
     private val clockMs: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
@@ -206,12 +205,7 @@ class ScheduleViewModel(
         usernameBytes: ByteArray? = null,
         passwordBytes: ByteArray? = null,
     ) {
-        val userCopy = usernameBytes?.copyOf()
-        val passCopy = passwordBytes?.copyOf()
-        usernameBytes?.let { Arrays.fill(it, 0.toByte()) }
-        passwordBytes?.let { Arrays.fill(it, 0.toByte()) }
-
-        viewModelScope.launch {
+        viewModelScope.launchWithCredentials(usernameBytes, passwordBytes) { userCopy, passCopy ->
             var currentAction = PendingSyncAction.SYNC_SCHEDULE
             try {
                 val credentialsUpdated = userCopy != null && passCopy != null
@@ -231,13 +225,15 @@ class ScheduleViewModel(
                 if (result.changeNotices.isNotEmpty()) {
                     onShowChanges(result.changeNotices)
                 }
-                notifyMutated()
+                repository.dispatchScheduleMutated(onScheduleMutated)
                 hasInitializedWeek = false
                 _uiState.update {
                     it.copy(
                         syncState = SyncState.Success("课表同步完成（共 ${result.courseCount} 条）"),
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: IwutException.SmsVerificationRequired) {
                 _uiState.update {
                     it.copy(
@@ -249,9 +245,6 @@ class ScheduleViewModel(
                 }
             } catch (e: Exception) {
                 _uiState.update { it.copy(syncState = SyncState.Error(formatFriendlyError(e))) }
-            } finally {
-                userCopy?.let { Arrays.fill(it, 0.toByte()) }
-                passCopy?.let { Arrays.fill(it, 0.toByte()) }
             }
         }
     }
@@ -281,13 +274,15 @@ class ScheduleViewModel(
                 if (result.changeNotices.isNotEmpty()) {
                     onShowChanges(result.changeNotices)
                 }
-                notifyMutated()
+                repository.dispatchScheduleMutated(onScheduleMutated)
                 hasInitializedWeek = false
                 _uiState.update {
                     it.copy(
                         syncState = SyncState.Success("验证并同步完成（共 ${result.courseCount} 条）"),
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: IwutException.SmsVerificationRequired) {
                 _uiState.update {
                     it.copy(
@@ -314,7 +309,7 @@ class ScheduleViewModel(
             _uiState.update {
                 it.copy(syncState = SyncState.MobileAuth(MobileAuthState(serviceUrl = serviceUrl, loading = true)))
             }
-            runCatching { repository.fetchMobileCaptcha() }
+            runCatchingCancellable { repository.fetchMobileCaptcha() }
                 .onSuccess { bytes ->
                     _uiState.update {
                         it.copy(
@@ -346,7 +341,7 @@ class ScheduleViewModel(
             _uiState.update {
                 it.copy(syncState = SyncState.MobileAuth(current.copy(loading = true, error = null)))
             }
-            runCatching { repository.fetchMobileCaptcha() }
+            runCatchingCancellable { repository.fetchMobileCaptcha() }
                 .onSuccess { bytes ->
                     _uiState.update {
                         it.copy(
@@ -386,7 +381,7 @@ class ScheduleViewModel(
                     ),
                 )
             }
-            runCatching { repository.sendMobileSms(trimmedMobile, trimmedCaptcha) }
+            runCatchingCancellable { repository.sendMobileSms(trimmedMobile, trimmedCaptcha) }
                 .onSuccess {
                     _uiState.update {
                         it.copy(
@@ -453,6 +448,8 @@ class ScheduleViewModel(
                 _uiState.update {
                     it.copy(syncState = SyncState.Success("短信认证成功，请返回点击同步课表"))
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: IwutException.MobileAccountSelectionRequired) {
                 _uiState.update {
                     it.copy(
@@ -488,7 +485,7 @@ class ScheduleViewModel(
     fun startLabSync() {
         viewModelScope.launch {
             _uiState.update { it.copy(syncState = SyncState.Loading("正在获取实验系统验证码…")) }
-            runCatching { repository.fetchLabCaptcha() }
+            runCatchingCancellable { repository.fetchLabCaptcha() }
                 .onSuccess { captcha ->
                     _uiState.update { it.copy(syncState = SyncState.LabCaptchaPrompt(captcha)) }
                 }
@@ -504,12 +501,7 @@ class ScheduleViewModel(
         captchaKey: String,
         captchaCode: String,
     ) {
-        val userCopy = usernameBytes?.copyOf()
-        val passCopy = passwordBytes?.copyOf()
-        usernameBytes?.let { Arrays.fill(it, 0.toByte()) }
-        passwordBytes?.let { Arrays.fill(it, 0.toByte()) }
-
-        viewModelScope.launch {
+        viewModelScope.launchWithCredentials(usernameBytes, passwordBytes) { userCopy, passCopy ->
             try {
                 val trimmedCode = captchaCode.trim()
                 if (trimmedCode.isEmpty()) {
@@ -521,7 +513,7 @@ class ScheduleViewModel(
                             state.copy(syncState = SyncState.Error("请输入实验系统验证码"))
                         }
                     }
-                    return@launch
+                    return@launchWithCredentials
                 }
                 if (userCopy != null && passCopy != null) {
                     repository.saveLabCredentials(userCopy, passCopy)
@@ -529,15 +521,14 @@ class ScheduleViewModel(
                 }
                 _uiState.update { it.copy(syncState = SyncState.Loading("正在同步实验课表…")) }
                 val merged = repository.syncLabCourses(captchaKey, trimmedCode)
-                notifyMutated()
+                repository.dispatchScheduleMutated(onScheduleMutated)
                 _uiState.update {
                     it.copy(syncState = SyncState.Success("实验课表已同步（当前共 ${merged.size} 条）"))
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _uiState.update { it.copy(syncState = SyncState.Error(formatFriendlyError(e))) }
-            } finally {
-                userCopy?.let { Arrays.fill(it, 0.toByte()) }
-                passCopy?.let { Arrays.fill(it, 0.toByte()) }
             }
         }
     }
@@ -548,9 +539,9 @@ class ScheduleViewModel(
             return
         }
         viewModelScope.launch {
-            runCatching {
+            runCatchingCancellable {
                 repository.saveManualCourseSlots(previousName, slots)
-                notifyMutated()
+                repository.dispatchScheduleMutated(onScheduleMutated)
             }.onFailure { err ->
                 _uiState.update { it.copy(activeError = formatFriendlyError(err)) }
             }
@@ -559,9 +550,9 @@ class ScheduleViewModel(
 
     fun deleteCourseByName(name: String, source: String? = null) {
         viewModelScope.launch {
-            runCatching {
+            runCatchingCancellable {
                 repository.deleteCourseByName(name, source)
-                notifyMutated()
+                repository.dispatchScheduleMutated(onScheduleMutated)
             }.onFailure { err ->
                 _uiState.update { it.copy(activeError = formatFriendlyError(err)) }
             }
@@ -570,7 +561,7 @@ class ScheduleViewModel(
 
     fun setCourseColorOverride(courseName: String, colorHex: String?) {
         viewModelScope.launch {
-            runCatching {
+            runCatchingCancellable {
                 repository.setCourseColorOverride(courseName, colorHex)
             }.onFailure { err ->
                 _uiState.update { it.copy(activeError = formatFriendlyError(err)) }
@@ -584,7 +575,7 @@ class ScheduleViewModel(
             return
         }
         viewModelScope.launch {
-            val result = runCatching { parseShare(rawText) }
+            val result = runCatchingCancellable { parseShare(rawText) }
                 .getOrElse { IsolatedShareResult.Error(formatFriendlyError(it)) }
             _uiState.update { it.copy(pendingShareImport = result) }
         }
@@ -596,15 +587,15 @@ class ScheduleViewModel(
         viewModelScope.launch {
             when (pending) {
                 is IsolatedShareResult.Course -> {
-                    runCatching {
+                    runCatchingCancellable {
                         repository.importSharedCourse(pending.payload)
-                        notifyMutated()
+                        repository.dispatchScheduleMutated(onScheduleMutated)
                     }.onFailure { err ->
                         _uiState.update { it.copy(activeError = formatFriendlyError(err)) }
                     }
                 }
                 is IsolatedShareResult.Palette -> {
-                    runCatching {
+                    runCatchingCancellable {
                         repository.importSharedPalette(pending.payload)
                     }.onFailure { err ->
                         _uiState.update { it.copy(activeError = formatFriendlyError(err)) }
@@ -619,34 +610,10 @@ class ScheduleViewModel(
         _uiState.update { it.copy(pendingShareImport = null) }
     }
 
-    private suspend fun notifyMutated() {
-        val dao = repository.dao
-        val courses = dao.getAllCourses()
-        val exams = dao.getAllExams()
-        val settings = dao.getSettings() ?: AppSettingsEntity()
-        val termStart = dao.getProfile()?.termStartDate.orEmpty()
-        onScheduleMutated(courses, exams, settings, termStart)
-    }
-
-    private fun formatFriendlyError(error: Throwable): String = when (error) {
-        is IwutException.InvalidCredentials -> "学号或密码不正确，请检查后重试"
-        is IwutException.CertificatePinMismatch -> "安全证书指纹不匹配（${error.host}），已拦截请求"
-        is IwutException.DisallowedHost -> "已拦截非白名单域名（${error.host}）"
-        is IwutException.Network -> "网络异常：${error.detail}"
-        is IwutException.Parse -> "解析失败：${error.detail}"
-        is IwutException.Crypto -> "加密错误：${error.detail}"
-        else -> error.message?.takeIf { it.isNotBlank() } ?: "操作失败，请稍后重试"
-    }
-
     class Factory(
         private val repository: CampusRepository,
         private val parseShare: suspend (String) -> IsolatedShareResult,
-        private val onScheduleMutated: suspend (
-            courses: List<CourseEntity>,
-            exams: List<ExamEntity>,
-            settings: AppSettingsEntity,
-            termStart: String,
-        ) -> Unit,
+        private val onScheduleMutated: ScheduleMutationCallback,
         private val onShowChanges: (List<AcademicNotificationEntity>) -> Unit,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")

@@ -12,9 +12,17 @@ import android.net.Uri
 import android.os.Build
 import android.service.notification.Condition
 import android.util.Log
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import dev.iwut.fortress.notification.CampusTime
 import dev.iwut.fortress.notification.TimeInterval
 import org.json.JSONArray
+
+data class CourseDndStatus(
+    val policyAccess: Boolean = false,
+    val exactAlarmAccess: Boolean = false,
+    val ruleEnabled: Boolean = false,
+)
 
 /**
  * Owns only our `AutomaticZenRule` (`condition://<package>/course-dnd`);
@@ -43,13 +51,13 @@ object CourseDndScheduler {
         ComponentName(context.applicationContext, CourseDndConditionProvider::class.java)
 
     fun conditionId(context: Context): Uri =
-        Uri.parse("condition://${context.applicationContext.packageName}/course-dnd")
+        "condition://${context.applicationContext.packageName}/course-dnd".toUri()
 
     fun hasExactAlarmAccess(context: Context): Boolean =
         Build.VERSION.SDK_INT < 31 || alarmManager(context)?.canScheduleExactAlarms() == true
 
     @Synchronized
-    fun status(context: Context): Map<String, Boolean> {
+    fun status(context: Context): CourseDndStatus {
         val nm = notificationManager(context)
         val policyAccess = nm?.isNotificationPolicyAccessGranted == true
         val rule = if (policyAccess) {
@@ -57,10 +65,10 @@ object CourseDndScheduler {
         } else {
             null
         }
-        return mapOf(
-            "policyAccess" to policyAccess,
-            "exactAlarmAccess" to hasExactAlarmAccess(context),
-            "ruleEnabled" to (rule?.isEnabled == true),
+        return CourseDndStatus(
+            policyAccess = policyAccess,
+            exactAlarmAccess = hasExactAlarmAccess(context),
+            ruleEnabled = rule?.isEnabled == true,
         )
     }
 
@@ -71,35 +79,18 @@ object CourseDndScheduler {
         intervals: List<TimeInterval>,
         name: String = DEFAULT_RULE_NAME,
     ) {
-        update(
-            context = context,
-            enabled = enabled,
-            intervalsJson = CampusTime.encodeIntervalsJson(intervals),
-            name = name,
-        )
-    }
-
-    @Synchronized
-    fun update(
-        context: Context,
-        enabled: Boolean,
-        intervalsJson: String,
-        name: String = DEFAULT_RULE_NAME,
-    ) {
-        val parsed = JSONArray(intervalsJson)
-        for (i in 0 until parsed.length()) {
-            val obj = parsed.getJSONObject(i)
-            require(obj.getLong("end") > obj.getLong("start")) {
+        intervals.forEach { interval ->
+            require(interval.end > interval.start) {
                 "Course DND interval end must exceed start"
             }
         }
 
         val preferences = prefs(context)
-        preferences.edit()
-            .putBoolean(KEY_ENABLED, enabled)
-            .putString(KEY_INTERVALS, intervalsJson)
-            .putString(KEY_NAME, name)
-            .commit()
+        preferences.edit(commit = true) {
+            putBoolean(KEY_ENABLED, enabled)
+            putString(KEY_INTERVALS, CampusTime.encodeIntervalsJson(intervals))
+            putString(KEY_NAME, name)
+        }
 
         val nm = notificationManager(context)
         if (nm?.isNotificationPolicyAccessGranted == true) {
@@ -178,7 +169,7 @@ object CourseDndScheduler {
             runCatching { nm?.setAutomaticZenRuleState(ruleId, released) }
             runCatching { nm?.removeAutomaticZenRule(ruleId) }
         }
-        preferences.edit().clear().commit()
+        preferences.edit(commit = true) { clear() }
     }
 
     private fun ensureRuleMatchesStateLocked(
@@ -195,7 +186,7 @@ object CourseDndScheduler {
                 nm.removeAutomaticZenRule(existingId)
             }
             if (existingId != null) {
-                preferences.edit().remove(KEY_RULE_ID).commit()
+                preferences.edit(commit = true) { remove(KEY_RULE_ID) }
             }
         } else if (hasExactAlarmAccess(context)) {
             if (existingRule == null) {
@@ -208,7 +199,7 @@ object CourseDndScheduler {
                     true,
                 )
                 val newId = nm.addAutomaticZenRule(rule)
-                preferences.edit().putString(KEY_RULE_ID, newId).commit()
+                preferences.edit(commit = true) { putString(KEY_RULE_ID, newId) }
             } else if (existingRule.name != name) {
                 existingRule.name = name
                 nm.updateAutomaticZenRule(existingId, existingRule)

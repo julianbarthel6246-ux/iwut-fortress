@@ -5,7 +5,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -42,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.iwut.fortress.ui.components.decodeSampledBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -252,29 +252,13 @@ private fun readClipboardText(context: Context): String? {
     return clip.getItemAt(0).coerceToText(context)?.toString()
 }
 
-private fun decodeFromUri(context: Context, uri: Uri): String? = runCatching {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    context.contentResolver.openInputStream(uri)?.use { stream ->
-        BitmapFactory.decodeStream(stream, null, bounds)
-    } ?: return@runCatching null
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
-
-    var sampleSize = 1
-    while (bounds.outWidth / sampleSize > MAX_DECODE_DIM || bounds.outHeight / sampleSize > MAX_DECODE_DIM) {
-        sampleSize *= 2
-    }
-    val opts = BitmapFactory.Options().apply {
-        inSampleSize = sampleSize
-        inPreferredConfig = Bitmap.Config.ARGB_8888
-    }
-    val bitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
-        BitmapFactory.decodeStream(stream, null, opts)
-    } ?: return@runCatching null
-    try {
+private fun decodeFromUri(context: Context, uri: Uri): String? {
+    val bitmap = decodeSampledBitmap(context, uri, MAX_DECODE_DIM, Bitmap.Config.ARGB_8888) ?: return null
+    return try {
         QrCodec.decodeQrFromBitmap(bitmap)
     } finally {
         bitmap.recycle()
     }
-}.getOrNull()
+}
 
 private const val MAX_DECODE_DIM = 2048

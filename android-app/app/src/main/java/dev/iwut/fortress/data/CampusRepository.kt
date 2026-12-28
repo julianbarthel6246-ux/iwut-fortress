@@ -248,7 +248,7 @@ class CampusRepository(
         val combined = schedule.courses + preserved.map { it.toCourseItem() }
         val deduped = bridge.dedupeCourses(combined)
 
-        dao.replaceImportedCoursesKeepingManualAndLab(deduped.map { it.toEntity() })
+        dao.replaceAllCourses(deduped.map { it.toEntity() })
 
         val shouldDiff = existingProfile != null &&
             existingProfile.termCode.isNotBlank() &&
@@ -270,10 +270,14 @@ class CampusRepository(
         }
 
         existingProfile?.let { existing ->
+            val nextTermCode = schedule.termCode.ifBlank { existing.termCode }
+            val nextTermStartDate = schedule.termStartDate.ifBlank {
+                if (nextTermCode == existing.termCode) existing.termStartDate else ""
+            }
             dao.upsertProfile(
                 existing.copy(
-                    termCode = schedule.termCode,
-                    termStartDate = schedule.termStartDate,
+                    termCode = nextTermCode,
+                    termStartDate = nextTermStartDate,
                     lastSyncedAt = nowMs,
                 ),
             )
@@ -317,7 +321,7 @@ class CampusRepository(
             val others = dao.getAllCourses().filter { it.source != CourseSource.LAB }
             val deduped = bridge.dedupeCourses(others.map { it.toCourseItem() } + labCourses)
             val entities = deduped.map { it.toEntity() }
-            dao.replaceLabCoursesKeepingOthers(entities)
+            dao.replaceAllCourses(entities)
             entities
         }
     }

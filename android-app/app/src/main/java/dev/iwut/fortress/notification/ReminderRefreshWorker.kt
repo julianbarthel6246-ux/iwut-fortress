@@ -13,6 +13,7 @@ import dev.iwut.fortress.data.AppSettingsEntity
 import dev.iwut.fortress.data.EncryptedDatabase
 import dev.iwut.fortress.dnd.CourseDndScheduler
 import dev.iwut.fortress.security.StrongBoxVault
+import dev.iwut.fortress.util.runCatchingCancellable
 import dev.iwut.fortress.widget.ScheduleMediumWidget
 import dev.iwut.fortress.widget.ScheduleSmallWidget
 import dev.iwut.fortress.widget.WidgetAlarmReceiver
@@ -34,7 +35,7 @@ class ReminderRefreshWorker(
             return Result.success()
         }
 
-        return try {
+        return runCatchingCancellable {
             val vault = StrongBoxVault(applicationContext)
             val db = EncryptedDatabase.getInstance(applicationContext, vault)
             val dao = db.campusDao()
@@ -69,7 +70,7 @@ class ReminderRefreshWorker(
             ScheduleMediumWidget().updateAll(applicationContext)
             WidgetAlarmReceiver.scheduleNextAlarm(applicationContext, courses, termStart, nowMs)
             Result.success()
-        } catch (_: Exception) {
+        }.getOrElse {
             Result.retry()
         }
     }

@@ -6,12 +6,15 @@ import androidx.lifecycle.viewModelScope
 import dev.iwut.fortress.data.AcademicNotificationEntity
 import dev.iwut.fortress.data.AppSettingsEntity
 import dev.iwut.fortress.data.CampusRepository
-import dev.iwut.fortress.data.CourseEntity
 import dev.iwut.fortress.data.ExamEntity
 import dev.iwut.fortress.data.GradeEntity
 import dev.iwut.fortress.data.UserProfileEntity
+import dev.iwut.fortress.ui.ScheduleMutationCallback
+import dev.iwut.fortress.ui.dispatchScheduleMutated
+import dev.iwut.fortress.ui.formatFriendlyError
 import dev.iwut.fortress.wlan.WlanLoginRunner
 import dev.iwut.fortress.wlan.WlanRunState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -54,12 +57,7 @@ data class CampusUiState(
 class CampusViewModel(
     private val repository: CampusRepository,
     private val onConnectWlan: () -> Unit,
-    private val onScheduleMutated: suspend (
-        courses: List<CourseEntity>,
-        exams: List<ExamEntity>,
-        settings: AppSettingsEntity,
-        termStart: String,
-    ) -> Unit = { _, _, _, _ -> },
+    private val onScheduleMutated: ScheduleMutationCallback = { _, _, _, _ -> },
     wlanStateFlow: StateFlow<WlanRunState> = WlanLoginRunner.state,
 ) : ViewModel() {
 
@@ -86,7 +84,7 @@ class CampusViewModel(
         viewModelScope.launch {
             repository.dao.observeGrades().collect { grades ->
                 val summary = if (grades.isNotEmpty()) {
-                    runCatching { repository.computeGradeSummary(grades) }.getOrNull()
+                    repository.computeGradeSummary(grades)
                 } else {
                     null
                 }
@@ -132,6 +130,8 @@ class CampusViewModel(
                 _uiState.update {
                     it.copy(syncState = CampusSyncState.Success("成绩同步完成（共 ${items.size} 门）"))
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: IwutException.SmsVerificationRequired) {
                 _uiState.update {
                     it.copy(
@@ -143,7 +143,7 @@ class CampusViewModel(
                 }
             } catch (e: Exception) {
                 _uiState.update {
-                    it.copy(syncState = CampusSyncState.Error(formatFriendlyError(e)))
+                    it.copy(syncState = CampusSyncState.Error(formatCampusError(e)))
                 }
             }
         }
@@ -154,10 +154,12 @@ class CampusViewModel(
             try {
                 _uiState.update { it.copy(syncState = CampusSyncState.Loading("正在直连同步考试安排…")) }
                 val items = repository.syncExams()
-                notifyMutated()
+                repository.dispatchScheduleMutated(onScheduleMutated)
                 _uiState.update {
                     it.copy(syncState = CampusSyncState.Success("考试同步完成（共 ${items.size} 场）"))
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: IwutException.SmsVerificationRequired) {
                 _uiState.update {
                     it.copy(
@@ -169,7 +171,7 @@ class CampusViewModel(
                 }
             } catch (e: Exception) {
                 _uiState.update {
-                    it.copy(syncState = CampusSyncState.Error(formatFriendlyError(e)))
+                    it.copy(syncState = CampusSyncState.Error(formatCampusError(e)))
                 }
             }
         }
@@ -199,12 +201,14 @@ class CampusViewModel(
                     CampusPendingAction.SYNC_EXAMS -> {
                         _uiState.update { it.copy(syncState = CampusSyncState.Loading("正在同步考试…")) }
                         val items = repository.syncExams()
-                        notifyMutated()
+                        repository.dispatchScheduleMutated(onScheduleMutated)
                         _uiState.update {
                             it.copy(syncState = CampusSyncState.Success("验证并同步完成（共 ${items.size} 场）"))
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: IwutException.SmsVerificationRequired) {
                 _uiState.update {
                     it.copy(
@@ -216,7 +220,7 @@ class CampusViewModel(
                 }
             } catch (e: Exception) {
                 _uiState.update {
-                    it.copy(syncState = CampusSyncState.Error(formatFriendlyError(e)))
+                    it.copy(syncState = CampusSyncState.Error(formatCampusError(e)))
                 }
             }
         }
@@ -238,59 +242,36 @@ class CampusViewModel(
 
     fun toggleMaskIdentity() {
         viewModelScope.launch {
-            runCatching {
-                val current = repository.getSettings()
-                repository.updateSettings(current.copy(hideStudentIdentity = !current.hideStudentIdentity))
-            }
+            val current = repository.getSettings()
+            repository.updateSettings(current.copy(hideStudentIdentity = !current.hideStudentIdentity))
         }
     }
 
     fun markNotificationRead(id: String) {
         viewModelScope.launch {
-            runCatching { repository.dao.markNotificationRead(id) }
+            repository.dao.markNotificationRead(id)
         }
     }
 
     fun markAllNotificationsRead() {
         viewModelScope.launch {
-            runCatching { repository.dao.markAllNotificationsRead() }
+            repository.dao.markAllNotificationsRead()
         }
     }
 
     fun clearNotifications() {
         viewModelScope.launch {
-            runCatching { repository.dao.clearNotifications() }
+            repository.dao.clearNotifications()
         }
     }
 
-    private suspend fun notifyMutated() {
-        val dao = repository.dao
-        val courses = dao.getAllCourses()
-        val exams = dao.getAllExams()
-        val settings = dao.getSettings() ?: AppSettingsEntity()
-        val termStart = dao.getProfile()?.termStartDate.orEmpty()
-        onScheduleMutated(courses, exams, settings, termStart)
-    }
-
-    private fun formatFriendlyError(error: Throwable): String = when (error) {
-        is IwutException.InvalidCredentials -> "学号或密码不正确，请前往安全中心更新"
-        is IwutException.CertificatePinMismatch -> "安全证书指纹不匹配（${error.host}），已拦截请求"
-        is IwutException.DisallowedHost -> "已拦截非白名单域名（${error.host}）"
-        is IwutException.Network -> "网络异常：${error.detail}"
-        is IwutException.Parse -> "解析失败：${error.detail}"
-        is IwutException.Crypto -> "加密错误：${error.detail}"
-        else -> error.message?.takeIf { it.isNotBlank() } ?: "操作失败，请稍后重试"
-    }
+    private fun formatCampusError(error: Throwable): String =
+        formatFriendlyError(error, invalidCredentialsMessage = "学号或密码不正确，请前往安全中心更新")
 
     class Factory(
         private val repository: CampusRepository,
         private val onConnectWlan: () -> Unit,
-        private val onScheduleMutated: suspend (
-            courses: List<CourseEntity>,
-            exams: List<ExamEntity>,
-            settings: AppSettingsEntity,
-            termStart: String,
-        ) -> Unit,
+        private val onScheduleMutated: ScheduleMutationCallback,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {

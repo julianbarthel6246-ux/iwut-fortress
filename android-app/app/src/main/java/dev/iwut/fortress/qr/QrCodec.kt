@@ -3,6 +3,7 @@ package dev.iwut.fortress.qr
 import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.camera.core.ImageProxy
+import androidx.core.graphics.createBitmap
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
@@ -46,7 +47,7 @@ object QrCodec {
                 pixels[rowOffset + x] = if (matrix.get(x, y)) Color.BLACK else Color.WHITE
             }
         }
-        return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
+        return createBitmap(width, height).apply {
             setPixels(pixels, 0, width, 0, 0, width, height)
         }
     }

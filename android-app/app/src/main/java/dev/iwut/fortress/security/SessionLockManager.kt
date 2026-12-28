@@ -4,6 +4,7 @@ import android.os.SystemClock
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import dev.iwut.fortress.util.runCatchingCancellable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -98,7 +99,7 @@ class SessionLockManager(
         }
         if (expired) {
             scope.launch {
-                runCatching { onSessionCleared() }
+                runCatchingCancellable { onSessionCleared() }
             }
         }
     }
@@ -115,7 +116,7 @@ class SessionLockManager(
             zeroAndClearKekLocked()
             _lockState.value = LockState.BiometricInvalidated
         }
-        runCatching { onSessionCleared() }
+        runCatchingCancellable { onSessionCleared() }
     }
 
     fun refreshStateAfterDisableOrReset() {
@@ -172,7 +173,7 @@ class SessionLockManager(
             shouldClear = true
         }
         if (shouldClear) {
-            runCatching { onSessionCleared() }
+            runCatchingCancellable { onSessionCleared() }
         }
     }
 

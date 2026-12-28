@@ -10,6 +10,8 @@ import dev.iwut.fortress.security.KeyBackend
 import dev.iwut.fortress.security.PanicWipeManager
 import dev.iwut.fortress.security.SessionLockManager
 import dev.iwut.fortress.security.StrongBoxVault
+import dev.iwut.fortress.security.launchWithCredentials
+import dev.iwut.fortress.util.runCatchingCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,7 +19,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.util.Arrays
 import javax.crypto.Cipher
 
 data class SecurityUiState(
@@ -49,9 +50,9 @@ class SecurityViewModel(
         SecurityUiState(
             keyBackend = vault.keyBackend(),
             biometricLockEnabled = vault.isBiometricLockEnabled(),
-            hasCasCredentials = hasCasSecrets(),
-            hasLabCredentials = hasLabSecrets(),
-            hasWlanCredentials = hasWlanSecrets(),
+            hasCasCredentials = hasSecretPair(StrongBoxVault.SLOT_CAS_USER, StrongBoxVault.SLOT_CAS_PASS),
+            hasLabCredentials = hasSecretPair(StrongBoxVault.SLOT_LAB_USER, StrongBoxVault.SLOT_LAB_PASS),
+            hasWlanCredentials = hasSecretPair(StrongBoxVault.SLOT_WLAN_USER, StrongBoxVault.SLOT_WLAN_PASS),
             feedbackMessage = if (initialWipeNotice) "所有本地加密数据、密钥与凭据已销毁" else null,
         ),
     )
@@ -89,9 +90,9 @@ class SecurityViewModel(
             it.copy(
                 keyBackend = vault.keyBackend(),
                 biometricLockEnabled = vault.isBiometricLockEnabled(),
-                hasCasCredentials = hasCasSecrets(),
-                hasLabCredentials = hasLabSecrets(),
-                hasWlanCredentials = hasWlanSecrets(),
+                hasCasCredentials = hasSecretPair(StrongBoxVault.SLOT_CAS_USER, StrongBoxVault.SLOT_CAS_PASS),
+                hasLabCredentials = hasSecretPair(StrongBoxVault.SLOT_LAB_USER, StrongBoxVault.SLOT_LAB_PASS),
+                hasWlanCredentials = hasSecretPair(StrongBoxVault.SLOT_WLAN_USER, StrongBoxVault.SLOT_WLAN_PASS),
             )
         }
     }
@@ -104,60 +105,24 @@ class SecurityViewModel(
         _uiState.update { it.copy(errorMessage = message, feedbackMessage = null) }
     }
 
-    fun setStrictTlsPinning(enabled: Boolean) {
-        viewModelScope.launch {
-            runCatching {
-                val current = repository.getSettings()
-                repository.updateSettings(current.copy(strictTlsPinning = enabled))
-            }.onSuccess {
-                _uiState.update {
-                    it.copy(
-                        feedbackMessage = if (enabled) "已开启严格 DigiCert + SPKI 证书锁定" else "已关闭严格证书锁定",
-                        errorMessage = null,
-                    )
-                }
-            }.onFailure { err ->
-                showError(err.message ?: "更新 TLS 配置失败")
-            }
-        }
-    }
+    fun setStrictTlsPinning(enabled: Boolean) = updateSetting(
+        transform = { it.copy(strictTlsPinning = enabled) },
+        successMessage = if (enabled) "已开启严格 DigiCert + SPKI 证书锁定" else "已关闭严格证书锁定",
+        failureFallback = "更新 TLS 配置失败",
+    )
 
-    fun setFlagSecureEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            runCatching {
-                val current = repository.getSettings()
-                repository.updateSettings(current.copy(flagSecureEnabled = enabled))
-            }.onSuccess {
-                _uiState.update {
-                    it.copy(
-                        feedbackMessage = if (enabled) "已启用 FLAG_SECURE 防截屏防录屏" else "已关闭 FLAG_SECURE 防护",
-                        errorMessage = null,
-                    )
-                }
-            }.onFailure { err ->
-                showError(err.message ?: "更新防截屏配置失败")
-            }
-        }
-    }
+    fun setFlagSecureEnabled(enabled: Boolean) = updateSetting(
+        transform = { it.copy(flagSecureEnabled = enabled) },
+        successMessage = if (enabled) "已启用 FLAG_SECURE 防截屏防录屏" else "已关闭 FLAG_SECURE 防护",
+        failureFallback = "更新防截屏配置失败",
+    )
 
-    fun setWidgetPrivacyMask(enabled: Boolean) {
-        viewModelScope.launch {
-            runCatching {
-                val current = repository.getSettings()
-                repository.updateSettings(current.copy(widgetPrivacyMask = enabled))
-                onRefreshWidgets()
-            }.onSuccess {
-                _uiState.update {
-                    it.copy(
-                        feedbackMessage = if (enabled) "已开启小组件隐私遮罩" else "已关闭小组件隐私遮罩",
-                        errorMessage = null,
-                    )
-                }
-            }.onFailure { err ->
-                showError(err.message ?: "更新小组件隐私遮罩失败")
-            }
-        }
-    }
+    fun setWidgetPrivacyMask(enabled: Boolean) = updateSetting(
+        transform = { it.copy(widgetPrivacyMask = enabled) },
+        successMessage = if (enabled) "已开启小组件隐私遮罩" else "已关闭小组件隐私遮罩",
+        failureFallback = "更新小组件隐私遮罩失败",
+        afterSave = onRefreshWidgets,
+    )
 
     fun enableBiometricLock(authedEncryptCipher: Cipher) {
         runCatching {
@@ -177,7 +142,7 @@ class SecurityViewModel(
 
     fun disableBiometricLock() {
         viewModelScope.launch {
-            runCatching {
+            runCatchingCancellable {
                 sessionLock.withSessionKek { kek ->
                     requireNotNull(kek) { "会话已锁定，请先完成生物识别解锁" }
                     vault.disableBiometricLock(kek)
@@ -197,130 +162,118 @@ class SecurityViewModel(
         }
     }
 
-    fun saveCasCredentials(usernameBytes: ByteArray, passwordBytes: ByteArray) {
-        val userCopy = usernameBytes.copyOf()
-        val passCopy = passwordBytes.copyOf()
-        Arrays.fill(usernameBytes, 0.toByte())
-        Arrays.fill(passwordBytes, 0.toByte())
+    fun saveCasCredentials(usernameBytes: ByteArray, passwordBytes: ByteArray) = saveCredentialPair(
+        usernameBytes = usernameBytes,
+        passwordBytes = passwordBytes,
+        emptyMessage = "学号与密码均不能为空",
+        successMessage = "已加密保存智慧理工大（CAS）凭据",
+        failureFallback = "保存 CAS 凭据失败",
+        saver = repository::saveCasCredentials,
+    )
 
+    fun clearCasCredentials() = clearCredentialPair(
+        userSlot = StrongBoxVault.SLOT_CAS_USER,
+        passSlot = StrongBoxVault.SLOT_CAS_PASS,
+        successMessage = "已清除智慧理工大（CAS）凭据",
+        failureFallback = "清除 CAS 凭据失败",
+        afterClear = { repository.clearSession() },
+    )
+
+    fun saveLabCredentials(usernameBytes: ByteArray, passwordBytes: ByteArray) = saveCredentialPair(
+        usernameBytes = usernameBytes,
+        passwordBytes = passwordBytes,
+        emptyMessage = "账号与密码均不能为空",
+        successMessage = "已加密保存实验教学系统（syjx）凭据",
+        failureFallback = "保存实验系统凭据失败",
+        saver = repository::saveLabCredentials,
+    )
+
+    fun clearLabCredentials() = clearCredentialPair(
+        userSlot = StrongBoxVault.SLOT_LAB_USER,
+        passSlot = StrongBoxVault.SLOT_LAB_PASS,
+        successMessage = "已清除实验教学系统凭据",
+        failureFallback = "清除实验系统凭据失败",
+    )
+
+    fun saveWlanCredentials(usernameBytes: ByteArray, passwordBytes: ByteArray) = saveCredentialPair(
+        usernameBytes = usernameBytes,
+        passwordBytes = passwordBytes,
+        emptyMessage = "校园网账号与密码均不能为空",
+        successMessage = "已加密保存校园网（WLAN）凭据",
+        failureFallback = "保存校园网凭据失败",
+        saver = { user, pass ->
+            vault.saveSecret(StrongBoxVault.SLOT_WLAN_USER, user, sessionKek = null)
+            vault.saveSecret(StrongBoxVault.SLOT_WLAN_PASS, pass, sessionKek = null)
+        },
+    )
+
+    fun clearWlanCredentials() = clearCredentialPair(
+        userSlot = StrongBoxVault.SLOT_WLAN_USER,
+        passSlot = StrongBoxVault.SLOT_WLAN_PASS,
+        successMessage = "已清除校园网（WLAN）凭据",
+        failureFallback = "清除校园网凭据失败",
+    )
+
+    private fun updateSetting(
+        transform: (AppSettingsEntity) -> AppSettingsEntity,
+        successMessage: String,
+        failureFallback: String,
+        afterSave: () -> Unit = {},
+    ) {
         viewModelScope.launch {
-            try {
-                if (userCopy.isEmpty() || passCopy.isEmpty()) {
-                    showError("学号与密码均不能为空")
-                    return@launch
-                }
-                repository.saveCasCredentials(userCopy, passCopy)
-                refreshVaultStatus()
-                _uiState.update {
-                    it.copy(feedbackMessage = "已加密保存智慧理工大（CAS）凭据", errorMessage = null)
-                }
-            } catch (e: Exception) {
-                showError(e.message ?: "保存 CAS 凭据失败")
-            } finally {
-                Arrays.fill(userCopy, 0.toByte())
-                Arrays.fill(passCopy, 0.toByte())
+            runCatchingCancellable {
+                val current = repository.getSettings()
+                repository.updateSettings(transform(current))
+                afterSave()
+            }.onSuccess {
+                _uiState.update { it.copy(feedbackMessage = successMessage, errorMessage = null) }
+            }.onFailure { err ->
+                showError(err.message ?: failureFallback)
             }
         }
     }
 
-    fun clearCasCredentials() {
-        viewModelScope.launch {
-            runCatching {
-                vault.removeSecret(StrongBoxVault.SLOT_CAS_USER)
-                vault.removeSecret(StrongBoxVault.SLOT_CAS_PASS)
-                repository.clearSession()
+    private fun saveCredentialPair(
+        usernameBytes: ByteArray,
+        passwordBytes: ByteArray,
+        emptyMessage: String,
+        successMessage: String,
+        failureFallback: String,
+        saver: suspend (ByteArray, ByteArray) -> Unit,
+    ) {
+        viewModelScope.launchWithCredentials(usernameBytes, passwordBytes) { user, pass ->
+            if (user == null || pass == null || user.isEmpty() || pass.isEmpty()) {
+                showError(emptyMessage)
+                return@launchWithCredentials
+            }
+            runCatchingCancellable {
+                saver(user, pass)
                 refreshVaultStatus()
             }.onSuccess {
-                _uiState.update {
-                    it.copy(feedbackMessage = "已清除智慧理工大（CAS）凭据", errorMessage = null)
-                }
+                _uiState.update { it.copy(feedbackMessage = successMessage, errorMessage = null) }
             }.onFailure { err ->
-                showError(err.message ?: "清除 CAS 凭据失败")
+                showError(err.message ?: failureFallback)
             }
         }
     }
 
-    fun saveLabCredentials(usernameBytes: ByteArray, passwordBytes: ByteArray) {
-        val userCopy = usernameBytes.copyOf()
-        val passCopy = passwordBytes.copyOf()
-        Arrays.fill(usernameBytes, 0.toByte())
-        Arrays.fill(passwordBytes, 0.toByte())
-
+    private fun clearCredentialPair(
+        userSlot: String,
+        passSlot: String,
+        successMessage: String,
+        failureFallback: String,
+        afterClear: suspend () -> Unit = {},
+    ) {
         viewModelScope.launch {
-            try {
-                if (userCopy.isEmpty() || passCopy.isEmpty()) {
-                    showError("账号与密码均不能为空")
-                    return@launch
-                }
-                repository.saveLabCredentials(userCopy, passCopy)
-                refreshVaultStatus()
-                _uiState.update {
-                    it.copy(feedbackMessage = "已加密保存实验教学系统（syjx）凭据", errorMessage = null)
-                }
-            } catch (e: Exception) {
-                showError(e.message ?: "保存实验系统凭据失败")
-            } finally {
-                Arrays.fill(userCopy, 0.toByte())
-                Arrays.fill(passCopy, 0.toByte())
-            }
-        }
-    }
-
-    fun clearLabCredentials() {
-        viewModelScope.launch {
-            runCatching {
-                vault.removeSecret(StrongBoxVault.SLOT_LAB_USER)
-                vault.removeSecret(StrongBoxVault.SLOT_LAB_PASS)
+            runCatchingCancellable {
+                vault.removeSecret(userSlot)
+                vault.removeSecret(passSlot)
+                afterClear()
                 refreshVaultStatus()
             }.onSuccess {
-                _uiState.update {
-                    it.copy(feedbackMessage = "已清除实验教学系统凭据", errorMessage = null)
-                }
+                _uiState.update { it.copy(feedbackMessage = successMessage, errorMessage = null) }
             }.onFailure { err ->
-                showError(err.message ?: "清除实验系统凭据失败")
-            }
-        }
-    }
-
-    fun saveWlanCredentials(usernameBytes: ByteArray, passwordBytes: ByteArray) {
-        val userCopy = usernameBytes.copyOf()
-        val passCopy = passwordBytes.copyOf()
-        Arrays.fill(usernameBytes, 0.toByte())
-        Arrays.fill(passwordBytes, 0.toByte())
-
-        viewModelScope.launch {
-            try {
-                if (userCopy.isEmpty() || passCopy.isEmpty()) {
-                    showError("校园网账号与密码均不能为空")
-                    return@launch
-                }
-                vault.saveSecret(StrongBoxVault.SLOT_WLAN_USER, userCopy, sessionKek = null)
-                vault.saveSecret(StrongBoxVault.SLOT_WLAN_PASS, passCopy, sessionKek = null)
-                refreshVaultStatus()
-                _uiState.update {
-                    it.copy(feedbackMessage = "已加密保存校园网（WLAN）凭据", errorMessage = null)
-                }
-            } catch (e: Exception) {
-                showError(e.message ?: "保存校园网凭据失败")
-            } finally {
-                Arrays.fill(userCopy, 0.toByte())
-                Arrays.fill(passCopy, 0.toByte())
-            }
-        }
-    }
-
-    fun clearWlanCredentials() {
-        viewModelScope.launch {
-            runCatching {
-                vault.removeSecret(StrongBoxVault.SLOT_WLAN_USER)
-                vault.removeSecret(StrongBoxVault.SLOT_WLAN_PASS)
-                refreshVaultStatus()
-            }.onSuccess {
-                _uiState.update {
-                    it.copy(feedbackMessage = "已清除校园网（WLAN）凭据", errorMessage = null)
-                }
-            }.onFailure { err ->
-                showError(err.message ?: "清除校园网凭据失败")
+                showError(err.message ?: failureFallback)
             }
         }
     }
@@ -363,17 +316,8 @@ class SecurityViewModel(
         }
     }
 
-    private fun hasCasSecrets(): Boolean =
-        vault.hasSecret(StrongBoxVault.SLOT_CAS_USER) &&
-            vault.hasSecret(StrongBoxVault.SLOT_CAS_PASS)
-
-    private fun hasLabSecrets(): Boolean =
-        vault.hasSecret(StrongBoxVault.SLOT_LAB_USER) &&
-            vault.hasSecret(StrongBoxVault.SLOT_LAB_PASS)
-
-    private fun hasWlanSecrets(): Boolean =
-        vault.hasSecret(StrongBoxVault.SLOT_WLAN_USER) &&
-            vault.hasSecret(StrongBoxVault.SLOT_WLAN_PASS)
+    private fun hasSecretPair(userSlot: String, passSlot: String): Boolean =
+        vault.hasSecret(userSlot) && vault.hasSecret(passSlot)
 
     class Factory(
         private val repository: CampusRepository,

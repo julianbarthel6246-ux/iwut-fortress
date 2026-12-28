@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import androidx.core.content.edit
 import dev.iwut.fortress.data.AcademicNotificationEntity
 import dev.iwut.fortress.data.AppSettingsEntity
 import dev.iwut.fortress.data.CourseEntity
@@ -73,6 +74,12 @@ object ReminderScheduler {
                 scheduledIds = scheduledIds,
             )
         }
+        if (scheduledIds.isNotEmpty()) {
+            val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit(commit = true) {
+                putStringSet(KEY_IDS, scheduledIds.mapTo(mutableSetOf()) { it.toString() })
+            }
+        }
     }
 
     fun showAcademicChanges(context: Context, notices: List<AcademicNotificationEntity>) {
@@ -104,7 +111,7 @@ object ReminderScheduler {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val updated = (prefs.getStringSet(KEY_IDS, emptySet()) ?: emptySet()).toMutableSet()
         if (updated.remove(id.toString())) {
-            prefs.edit().putStringSet(KEY_IDS, updated).commit()
+            prefs.edit(commit = true) { putStringSet(KEY_IDS, updated) }
         }
     }
 
@@ -238,7 +245,6 @@ object ReminderScheduler {
         } catch (_: SecurityException) {
             alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pending)
         }
-        trackId(context, id)
     }
 
     private fun cancelScheduledAlarms(context: Context) {
@@ -246,40 +252,22 @@ object ReminderScheduler {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val ids = (prefs.getStringSet(KEY_IDS, emptySet()) ?: emptySet())
             .mapNotNull { it.toIntOrNull() }
+        val actions = listOf(CountdownReceiver.ACTION_SHOW_COUNTDOWN, CountdownReceiver.ACTION_DISMISS)
         for (id in ids) {
-            val showIntent = Intent(context, CountdownReceiver::class.java).apply {
-                action = CountdownReceiver.ACTION_SHOW_COUNTDOWN
-            }
-            PendingIntent.getBroadcast(
-                context,
-                id,
-                showIntent,
-                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
-            )?.let { pi ->
-                alarms?.cancel(pi)
-                pi.cancel()
-            }
-            val dismissIntent = Intent(context, CountdownReceiver::class.java).apply {
-                action = CountdownReceiver.ACTION_DISMISS
-            }
-            PendingIntent.getBroadcast(
-                context,
-                id,
-                dismissIntent,
-                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
-            )?.let { pi ->
-                alarms?.cancel(pi)
-                pi.cancel()
+            for (action in actions) {
+                val intent = Intent(context, CountdownReceiver::class.java).setAction(action)
+                PendingIntent.getBroadcast(
+                    context,
+                    id,
+                    intent,
+                    PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+                )?.let { pi ->
+                    alarms?.cancel(pi)
+                    pi.cancel()
+                }
             }
         }
-        prefs.edit().remove(KEY_IDS).commit()
-    }
-
-    private fun trackId(context: Context, id: Int) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val updated = (prefs.getStringSet(KEY_IDS, emptySet()) ?: emptySet()).toMutableSet()
-        updated.add(id.toString())
-        prefs.edit().putStringSet(KEY_IDS, updated).commit()
+        prefs.edit(commit = true) { remove(KEY_IDS) }
     }
 
     private fun stableId(input: String): Int {

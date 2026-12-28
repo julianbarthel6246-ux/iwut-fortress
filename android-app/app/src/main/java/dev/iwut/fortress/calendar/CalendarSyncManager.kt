@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.CalendarContract
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import dev.iwut.fortress.data.CourseEntity
 import dev.iwut.fortress.notification.CampusTime
 import org.json.JSONArray
@@ -165,9 +166,9 @@ object CalendarSyncManager {
         for (calendarId in targets) {
             val isNewLocal = calendarId == newLocalCalendarId
             val createdEventIds = writeEventsToCalendar(appContext, calendarId, eventSpecs, safeReminderMin)
-            val complete = createdEventIds != null && createdEventIds.size == eventSpecs.size
+            val complete = createdEventIds.size == eventSpecs.size
             if (complete) {
-                syncedCount += createdEventIds!!.size
+                syncedCount += createdEventIds.size
                 resolvedIds += if (isNewLocal) LOCAL_CALENDAR_ID else calendarId
                 if (isNewLocal) {
                     localWriteComplete = true
@@ -181,7 +182,7 @@ object CalendarSyncManager {
                 if (isNewLocal) {
                     deleteLocalCalendar(appContext, calendarId)
                 } else {
-                    val rollbackRemaining = deleteEventIds(appContext, createdEventIds.orEmpty())
+                    val rollbackRemaining = deleteEventIds(appContext, createdEventIds)
                     val oldIds = oldExternalEvents[calendarId].orEmpty()
                     if (oldIds.isNotEmpty() || rollbackRemaining.isNotEmpty()) {
                         nextExternalEvents[calendarId] = (oldIds + rollbackRemaining).distinct()
@@ -218,10 +219,7 @@ object CalendarSyncManager {
                     }
                 }
             }
-            useLocal -> {
-                nextLocalIds += staleLocalIds
-            }
-            syncedCount > 0 -> {
+            !useLocal && syncedCount > 0 -> {
                 for (staleId in staleLocalIds.distinct()) {
                     if (!deleteLocalCalendar(appContext, staleId)) {
                         nextLocalIds += staleId
@@ -313,7 +311,7 @@ object CalendarSyncManager {
         calendarId: Long,
         specs: List<EventSpec>,
         reminderMinutes: Int,
-    ): List<Long>? {
+    ): List<Long> {
         val created = mutableListOf<Long>()
         val resolver = context.contentResolver
         for (spec in specs) {
@@ -338,14 +336,12 @@ object CalendarSyncManager {
             val eventId = runCatching { ContentUris.parseId(eventUri) }.getOrNull() ?: return created
             created += eventId
 
-            if (reminderMinutes >= 0) {
-                val reminderValues = ContentValues().apply {
-                    put(CalendarContract.Reminders.EVENT_ID, eventId)
-                    put(CalendarContract.Reminders.MINUTES, reminderMinutes)
-                    put(CalendarContract.Reminders.METHOD, CalendarContract.Reminders.METHOD_ALERT)
-                }
-                runCatching { resolver.insert(CalendarContract.Reminders.CONTENT_URI, reminderValues) }
+            val reminderValues = ContentValues().apply {
+                put(CalendarContract.Reminders.EVENT_ID, eventId)
+                put(CalendarContract.Reminders.MINUTES, reminderMinutes)
+                put(CalendarContract.Reminders.METHOD, CalendarContract.Reminders.METHOD_ALERT)
             }
+            runCatching { resolver.insert(CalendarContract.Reminders.CONTENT_URI, reminderValues) }
         }
         return created
     }
@@ -421,10 +417,10 @@ object CalendarSyncManager {
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    private fun loadLocalCalendarIds(context: Context): Set<Long> {
-        val raw = prefs(context).getString(KEY_LOCAL_CALENDAR_IDS, null) ?: return emptySet()
+    fun parseSyncedCalendarIds(json: String?): Set<Long> {
+        if (json.isNullOrBlank()) return emptySet()
         return runCatching {
-            val arr = JSONArray(raw)
+            val arr = JSONArray(json)
             buildSet {
                 for (i in 0 until arr.length()) {
                     add(arr.getLong(i))
@@ -433,15 +429,18 @@ object CalendarSyncManager {
         }.getOrDefault(emptySet())
     }
 
+    private fun loadLocalCalendarIds(context: Context): Set<Long> =
+        parseSyncedCalendarIds(prefs(context).getString(KEY_LOCAL_CALENDAR_IDS, null))
+
     private fun saveLocalCalendarIds(context: Context, ids: Set<Long>) {
-        val editor = prefs(context).edit()
-        if (ids.isEmpty()) {
-            editor.remove(KEY_LOCAL_CALENDAR_IDS)
-        } else {
-            val arr = JSONArray().apply { ids.sorted().forEach { put(it) } }
-            editor.putString(KEY_LOCAL_CALENDAR_IDS, arr.toString())
+        prefs(context).edit(commit = true) {
+            if (ids.isEmpty()) {
+                remove(KEY_LOCAL_CALENDAR_IDS)
+            } else {
+                val arr = JSONArray().apply { ids.sorted().forEach { put(it) } }
+                putString(KEY_LOCAL_CALENDAR_IDS, arr.toString())
+            }
         }
-        editor.commit()
     }
 
     private fun loadExternalEventMap(context: Context): Map<Long, List<Long>> {
@@ -466,17 +465,17 @@ object CalendarSyncManager {
     }
 
     private fun saveExternalEventMap(context: Context, map: Map<Long, List<Long>>) {
-        val editor = prefs(context).edit()
         val nonEmpty = map.filterValues { it.isNotEmpty() }
-        if (nonEmpty.isEmpty()) {
-            editor.remove(KEY_EXTERNAL_EVENTS)
-        } else {
-            val obj = JSONObject()
-            for ((calId, ids) in nonEmpty) {
-                obj.put(calId.toString(), JSONArray().apply { ids.distinct().forEach { put(it) } })
+        prefs(context).edit(commit = true) {
+            if (nonEmpty.isEmpty()) {
+                remove(KEY_EXTERNAL_EVENTS)
+            } else {
+                val obj = JSONObject()
+                for ((calId, ids) in nonEmpty) {
+                    obj.put(calId.toString(), JSONArray().apply { ids.distinct().forEach { put(it) } })
+                }
+                putString(KEY_EXTERNAL_EVENTS, obj.toString())
             }
-            editor.putString(KEY_EXTERNAL_EVENTS, obj.toString())
         }
-        editor.commit()
     }
 }

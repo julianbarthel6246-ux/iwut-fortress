@@ -9,7 +9,6 @@ import androidx.glance.GlanceTheme
 import androidx.glance.action.actionStartActivity
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
-import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
 import androidx.glance.background
@@ -23,9 +22,6 @@ import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import dev.iwut.fortress.ui.MainActivity
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 
 /**
  * Compact 2×2 Glance widget showing the next upcoming class (today or tomorrow)
@@ -149,19 +145,6 @@ class ScheduleSmallWidget : GlanceAppWidget() {
     }
 }
 
-class ScheduleSmallWidgetReceiver : GlanceAppWidgetReceiver() {
+class ScheduleSmallWidgetReceiver : BaseScheduleWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = ScheduleSmallWidget()
-
-    override fun onEnabled(context: Context) {
-        super.onEnabled(context)
-        val appContext = context.applicationContext
-        val pendingResult = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                WidgetAlarmReceiver.updateWidgetsAndSchedule(appContext)
-            } finally {
-                pendingResult.finish()
-            }
-        }
-    }
 }

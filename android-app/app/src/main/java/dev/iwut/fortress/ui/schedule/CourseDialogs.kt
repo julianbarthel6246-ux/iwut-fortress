@@ -1,11 +1,8 @@
 package dev.iwut.fortress.ui.schedule
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,7 +28,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.QrCode2
@@ -54,6 +50,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -64,7 +61,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -78,8 +74,10 @@ import dev.iwut.fortress.data.toCourseItem
 import dev.iwut.fortress.notification.CampusTime
 import dev.iwut.fortress.qr.QrCodec
 import dev.iwut.fortress.sandbox.IsolatedShareResult
+import dev.iwut.fortress.ui.components.QrSharePreviewContent
 import dev.iwut.fortress.ui.parsePaletteColor
 import dev.iwut.fortress.ui.parsePaletteOverridesJson
+import dev.iwut.fortress.util.runCatchingCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -99,8 +97,6 @@ private val OVERRIDE_COLOR_SWATCHES = listOf(
     "#EF4444",
     "#64748B",
 )
-
-private val DAY_SHORT_NAMES = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -122,9 +118,6 @@ fun CourseDetailBottomSheet(
     val isManual = activeCourse.source == CourseSource.MANUAL
     val matchingSlots = remember(activeCourse.name, activeCourse.source, allCourses) {
         allCourses.filter { it.name == activeCourse.name && it.source == activeCourse.source }
-    }
-    val editableManualSlots = remember(activeCourse.name, allCourses) {
-        allCourses.filter { it.name == activeCourse.name && it.source == CourseSource.MANUAL }
     }
     val currentOverride = remember(selectedPalette, activeCourse.name) {
         selectedPalette?.let { parsePaletteOverridesJson(it.overridesJson)[activeCourse.name] }
@@ -195,7 +188,7 @@ fun CourseDetailBottomSheet(
                 .orEmpty()
             DetailInfoRow(
                 "时间",
-                "${DAY_SHORT_NAMES.getOrElse(activeCourse.dayOfWeek - 1) { "周?" }} " +
+                "${CampusTime.dayLabel(activeCourse.dayOfWeek)} " +
                     "第${activeCourse.sectionStart}-${activeCourse.sectionEnd}节" +
                     if (timeRange.isNotEmpty()) " ($timeRange)" else "",
             )
@@ -251,7 +244,7 @@ fun CourseDetailBottomSheet(
                         modifier = Modifier.weight(1f),
                         onClick = {
                             onDismiss()
-                            onEditCourse(activeCourse.name, editableManualSlots)
+                            onEditCourse(activeCourse.name, matchingSlots)
                         },
                     ) {
                         Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -337,17 +330,21 @@ fun CourseQrShareSheet(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var copyFeedback by remember { mutableStateOf<String?>(null) }
+    var shareState by remember(courseName, teacher, slots) {
+        mutableStateOf<Result<Pair<String, Bitmap>>?>(null)
+    }
 
-    val encodedResult = remember(courseName, teacher, slots) {
-        runCatching {
-            val url = encodeCourseShare(
-                name = courseName,
-                teacher = teacher,
-                slots = slots.map { it.toCourseItem() },
-            )
-            val bitmap = QrCodec.generateQrBitmap(url, sizePx = 640)
-            url to bitmap
+    LaunchedEffect(courseName, teacher, slots) {
+        shareState = withContext(Dispatchers.Default) {
+            runCatchingCancellable {
+                val url = encodeCourseShare(
+                    name = courseName,
+                    teacher = teacher,
+                    slots = slots.map { it.toCourseItem() },
+                )
+                val bitmap = QrCodec.generateQrBitmap(url, sizePx = 640)
+                url to bitmap
+            }
         }
     }
 
@@ -366,40 +363,13 @@ fun CourseQrShareSheet(
                 fontWeight = FontWeight.SemiBold,
             )
 
-            encodedResult.onSuccess { (shareUrl, bitmap) ->
-                Image(
-                    bitmap = bitmap.asImageBitmap(),
-                    contentDescription = "课程分享二维码",
-                    modifier = Modifier
-                        .size(220.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color.White)
-                        .padding(8.dp),
-                )
-                Text(
-                    text = "对方使用 iWUT Fortress 离线扫码或打开 iwut://share 链接即可预览导入（经隔离进程解析）。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                copyFeedback?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            val cm = context.getSystemService(ClipboardManager::class.java)
-                            cm?.setPrimaryClip(ClipData.newPlainText("iWUT 课程分享", shareUrl))
-                            copyFeedback = "已复制分享链接"
-                        },
-                    ) {
-                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("复制链接")
-                    }
+            QrSharePreviewContent(
+                shareState = shareState,
+                contentDescription = "课程分享二维码",
+                clipboardLabel = "iWUT 课程分享",
+                helperText = "对方使用 iWUT Fortress 离线扫码或打开 iwut://share 链接即可预览导入（经隔离进程解析）。",
+                errorFallback = "无法生成分享二维码：课程数据超出 QR 容量限制",
+                extraAction = { shareUrl, bitmap ->
                     Button(
                         modifier = Modifier.weight(1f),
                         onClick = {
@@ -412,14 +382,8 @@ fun CourseQrShareSheet(
                         Spacer(Modifier.width(4.dp))
                         Text("分享图片")
                     }
-                }
-            }.onFailure { err ->
-                Text(
-                    text = "无法生成分享二维码：${err.message ?: "课程数据超出 QR 容量限制"}",
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
+                },
+            )
         }
     }
 }
@@ -588,7 +552,7 @@ fun ManualCourseEditorDialog(
                                                 if (it.id == draft.id) it.copy(dayOfWeek = day) else it
                                             }
                                         },
-                                        label = { Text(DAY_SHORT_NAMES[day - 1], fontSize = 11.sp) },
+                                        label = { Text(CampusTime.dayLabel(day), fontSize = 11.sp) },
                                     )
                                 }
                             }
@@ -902,7 +866,7 @@ fun ShareImportPreviewDialog(
                         }
                         result.payload.slots.take(6).forEach { slot ->
                             Text(
-                                text = "• ${DAY_SHORT_NAMES.getOrElse(slot.dayOfWeek.toInt() - 1) { "周?" }} " +
+                                text = "• ${CampusTime.dayLabel(slot.dayOfWeek.toInt())} " +
                                     "第${slot.sectionStart}-${slot.sectionEnd}节 · " +
                                     "${slot.weekStart}-${slot.weekEnd}周 ${slot.room}",
                                 style = MaterialTheme.typography.bodySmall,

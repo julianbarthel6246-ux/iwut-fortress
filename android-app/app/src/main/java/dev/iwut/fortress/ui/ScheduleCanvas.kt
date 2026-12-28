@@ -1,8 +1,7 @@
 package dev.iwut.fortress.ui
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -52,7 +51,9 @@ import dev.iwut.fortress.data.CourseEntity
 import dev.iwut.fortress.data.CourseSource
 import dev.iwut.fortress.data.PaletteEntity
 import dev.iwut.fortress.notification.CampusTime
+import dev.iwut.fortress.ui.components.decodeSampledBitmap
 import dev.iwut.fortress.ui.schedule.CourseSlotCluster
+import dev.iwut.fortress.ui.schedule.ResolvedPalette
 import dev.iwut.fortress.ui.schedule.buildWeekHeaders
 import dev.iwut.fortress.ui.schedule.clusterRowBounds
 import dev.iwut.fortress.ui.schedule.currentTimeRowPosition
@@ -96,6 +97,9 @@ fun ScheduleGrid(
     val headers = remember(termStartDate, currentWeek, nowMs) {
         buildWeekHeaders(termStartDate, currentWeek, nowMs)
     }
+    val resolvedPalette = remember(selectedPalette) {
+        ResolvedPalette.from(selectedPalette)
+    }
     val todayDayIndex = remember(headers) { headers.indexOfFirst { it.isToday } }
     val currentTimeRow = remember(sections, nowMs, todayDayIndex) {
         if (todayDayIndex >= 0) currentTimeRowPosition(sections, nowMs) else null
@@ -107,7 +111,9 @@ fun ScheduleGrid(
         wallpaperBitmap = if (uriString.isNullOrBlank()) {
             null
         } else {
-            withContext(Dispatchers.IO) { decodeWallpaperBitmap(context, uriString) }
+            withContext(Dispatchers.IO) {
+                decodeSampledBitmap(context, uriString.toUri(), MAX_WALLPAPER_DIM)
+            }
         }
     }
 
@@ -317,7 +323,7 @@ fun ScheduleGrid(
                                 renderedEntries.forEach { (cluster, _) ->
                                     CourseClusterCard(
                                         cluster = cluster,
-                                        palette = selectedPalette,
+                                        palette = resolvedPalette,
                                         opacity = settings.cardOpacity,
                                         cornerRadius = cornerRadius,
                                         onClick = { onClusterClick(cluster) },
@@ -361,7 +367,7 @@ fun ScheduleGrid(
 @Composable
 private fun CourseClusterCard(
     cluster: CourseSlotCluster,
-    palette: PaletteEntity?,
+    palette: ResolvedPalette,
     opacity: Float,
     cornerRadius: androidx.compose.ui.unit.Dp,
     onClick: () -> Unit,
@@ -452,26 +458,5 @@ private fun CourseClusterCard(
         }
     }
 }
-
-private fun decodeWallpaperBitmap(context: android.content.Context, uriString: String): Bitmap? =
-    runCatching {
-        val uri = Uri.parse(uriString)
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, bounds)
-        } ?: return null
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-
-        var sampleSize = 1
-        while (bounds.outWidth / sampleSize > MAX_WALLPAPER_DIM ||
-            bounds.outHeight / sampleSize > MAX_WALLPAPER_DIM
-        ) {
-            sampleSize *= 2
-        }
-        val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-        context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, opts)
-        }
-    }.getOrNull()
 
 private const val MAX_WALLPAPER_DIM = 1440

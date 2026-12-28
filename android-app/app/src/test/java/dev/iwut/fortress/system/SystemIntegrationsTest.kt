@@ -1,6 +1,9 @@
 package dev.iwut.fortress.system
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.net.Uri
+import androidx.test.core.app.ApplicationProvider
 import dev.iwut.fortress.FortressApp
 import dev.iwut.fortress.data.CourseEntity
 import dev.iwut.fortress.data.CourseSource
@@ -17,6 +20,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import dev.iwut.fortress.ui.components.decodeSampledBitmap
+import java.io.File
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.time.Instant
@@ -257,6 +262,21 @@ class SystemIntegrationsTest {
         val decodedPalette = QrCodec.decodeQrFromBitmap(paletteBitmap)
         assertNotNull("Expected QR bitmap decode to succeed for palette URL", decodedPalette)
         assertEquals(paletteUrl, decodedPalette)
+
+        // Verify decodeSampledBitmap decodes a real PNG file URI (regression for inJustDecodeBounds=true null return)
+        val appContext = ApplicationProvider.getApplicationContext<Context>()
+        val qrFile = File(appContext.cacheDir, "test_qr_roundtrip.png")
+        try {
+            qrFile.outputStream().use { out ->
+                assertTrue(paletteBitmap.compress(Bitmap.CompressFormat.PNG, 100, out))
+            }
+            val sampled = decodeSampledBitmap(appContext, Uri.fromFile(qrFile), maxDim = 256)
+            assertNotNull("decodeSampledBitmap must decode a readable PNG URI", sampled)
+            assertTrue(sampled!!.width in 1..256)
+            assertTrue(sampled.height in 1..256)
+        } finally {
+            qrFile.delete()
+        }
     }
 
     @Test
