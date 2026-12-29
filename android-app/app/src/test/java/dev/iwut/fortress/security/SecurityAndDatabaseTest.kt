@@ -619,6 +619,74 @@ class SecurityAndDatabaseTest {
     }
 
     @Test
+    fun test_deleted_tier1_key_throws_key_missing_without_overwriting_and_retries_transient_errors() {
+        val dbKeyBefore = vault.getOrCreateSqlCipherRawKey()
+        assertTrue(keyProvider.hasKey(StrongBoxVault.BG_KEY_ALIAS))
+
+        // 1. Transient ProviderException on first decrypt attempt succeeds after retry without data loss
+        keyProvider.transientDecryptFailuresRemaining = 2
+        val retriedKey = vault.getOrCreateSqlCipherRawKey()
+        assertArrayEquals(dbKeyBefore, retriedKey)
+        assertEquals(0, keyProvider.transientDecryptFailuresRemaining)
+
+        // 2. Persistent ProviderException classifies as TRANSIENT_HARDWARE
+        keyProvider.transientDecryptFailuresRemaining = 10
+        try {
+            vault.getOrCreateSqlCipherRawKey()
+            fail("Expected VaultDecryptionException for persistent ProviderException")
+        } catch (e: VaultDecryptionException) {
+            assertEquals(VaultFailureReason.TRANSIENT_HARDWARE, e.reason)
+        } finally {
+            keyProvider.transientDecryptFailuresRemaining = 0
+        }
+
+        // 3. Missing Tier-1 key throws KEY_MISSING and does NOT silently regenerate a new bg_key
+        keyProvider.deleteKey(StrongBoxVault.BG_KEY_ALIAS)
+        try {
+            vault.getOrCreateSqlCipherRawKey()
+            fail("Expected VaultDecryptionException for missing Tier-1 key")
+        } catch (e: VaultDecryptionException) {
+            assertEquals(VaultFailureReason.KEY_MISSING, e.reason)
+            assertFalse("Decrypt must never regenerate a missing Tier-1 key", keyProvider.hasKey(StrongBoxVault.BG_KEY_ALIAS))
+        }
+
+        // 4. Recovery wipe with preferTeeAfterWipe = true generates the new Tier-1 key on TEE
+        vault.wipeAllKeysAndPrefs()
+        val strongBoxKeyProvider = FakeHardwareKeyProvider(simulateStrongBoxUnavailable = false)
+        val strongBoxVault = StrongBoxVault(context, strongBoxKeyProvider)
+        strongBoxVault.getOrCreateSqlCipherRawKey()
+        assertEquals(KeyBackend.STRONGBOX, strongBoxVault.keyBackend())
+
+        strongBoxVault.wipeAllKeysAndPrefs(preferTeeAfterWipe = true)
+        strongBoxVault.getOrCreateSqlCipherRawKey()
+        assertEquals(KeyBackend.TEE, strongBoxVault.keyBackend())
+        assertTrue(strongBoxKeyProvider.lastForceTee)
+
+        // 5. Default panic wipe clears all prefs including prefer_tee_tier1
+        strongBoxVault.wipeAllKeysAndPrefs()
+        val prefs = context.getSharedPreferences(StrongBoxVault.PREFS_NAME, Context.MODE_PRIVATE)
+        assertTrue("Default wipeAllKeysAndPrefs must leave prefs empty", prefs.all.isEmpty())
+    }
+
+    @Test
+    fun test_corrupt_sqlcipher_slot_ciphertext_classifies_as_invalidated_or_corrupt() {
+        vault.getOrCreateSqlCipherRawKey()
+        val prefs = context.getSharedPreferences(StrongBoxVault.PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(StrongBoxVault.SLOT_DB_KEY, null)!!
+        val obj = JSONObject(raw)
+        val badCt = android.util.Base64.encodeToString(ByteArray(32) { 0x5A.toByte() }, android.util.Base64.NO_WRAP)
+        check(prefs.edit().putString(StrongBoxVault.SLOT_DB_KEY, obj.put("ct", badCt).toString()).commit())
+
+        try {
+            vault.getOrCreateSqlCipherRawKey()
+            fail("Expected VaultDecryptionException on tampered ciphertext")
+        } catch (e: VaultDecryptionException) {
+            assertEquals(VaultFailureReason.INVALIDATED_OR_CORRUPT, e.reason)
+            assertTrue(e.message.orEmpty().contains("AEADBadTagException") || e.cause is javax.crypto.AEADBadTagException)
+        }
+    }
+
+    @Test
     fun test_deleted_bio_key_throws_biometric_invalidated_and_corrupt_slot_throws_decryption_error() {
         val initialRev = vault.revision.value
         vault.saveSecret(StrongBoxVault.SLOT_CAS_USER, "20230001".toByteArray(Charsets.UTF_8))
@@ -957,17 +1025,22 @@ class SecurityAndDatabaseTest {
         private val keys = mutableMapOf<String, SecretKey>()
         private val invalidated = mutableSetOf<String>()
         var strongBoxFallbackTriggered: Boolean = false
+        var transientDecryptFailuresRemaining: Int = 0
+        var lastForceTee: Boolean = false
 
         override fun hasKey(alias: String): Boolean = keys.containsKey(alias)
 
-        override fun getOrCreateTier1Key(alias: String): Pair<SecretKey, KeyBackend> {
-            keys[alias]?.let { return it to if (strongBoxFallbackTriggered) KeyBackend.TEE else KeyBackend.STRONGBOX }
-            return generate(alias)
+        override fun getOrCreateTier1Key(alias: String, forceTee: Boolean): Pair<SecretKey, KeyBackend> {
+            lastForceTee = forceTee
+            keys[alias]?.let {
+                return it to if (strongBoxFallbackTriggered || forceTee) KeyBackend.TEE else KeyBackend.STRONGBOX
+            }
+            return generate(alias, forceTee)
         }
 
         override fun createTier2BioKey(alias: String): Pair<SecretKey, KeyBackend> {
             invalidated.remove(alias)
-            return generate(alias)
+            return generate(alias, forceTee = false)
         }
 
         override fun getExistingKey(alias: String): SecretKey? = keys[alias]
@@ -991,10 +1064,14 @@ class SecurityAndDatabaseTest {
             if (invalidated.contains(alias)) {
                 throw KeyPermanentlyInvalidatedException("Biometric enrollment changed")
             }
+            if (!isTier2 && transientDecryptFailuresRemaining > 0) {
+                transientDecryptFailuresRemaining -= 1
+                throw StrongBoxUnavailableException("Simulated StrongBox busy")
+            }
             val key = keys[alias] ?: if (isTier2) {
                 throw VaultBiometricInvalidatedException()
             } else {
-                throw IllegalStateException("Key '$alias' not found")
+                throw VaultKeyMissingException(alias)
             }
             return Cipher.getInstance("AES/GCM/NoPadding").apply {
                 init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
@@ -1005,16 +1082,18 @@ class SecurityAndDatabaseTest {
             invalidated.add(alias)
         }
 
-        private fun generate(alias: String): Pair<SecretKey, KeyBackend> {
-            val backend = if (simulateStrongBoxUnavailable) {
-                try {
-                    throw StrongBoxUnavailableException("No StrongBox in JVM test")
-                } catch (_: StrongBoxUnavailableException) {
-                    strongBoxFallbackTriggered = true
-                    KeyBackend.TEE
+        private fun generate(alias: String, forceTee: Boolean): Pair<SecretKey, KeyBackend> {
+            val backend = when {
+                forceTee -> KeyBackend.TEE
+                simulateStrongBoxUnavailable -> {
+                    try {
+                        throw StrongBoxUnavailableException("No StrongBox in JVM test")
+                    } catch (_: StrongBoxUnavailableException) {
+                        strongBoxFallbackTriggered = true
+                        KeyBackend.TEE
+                    }
                 }
-            } else {
-                KeyBackend.STRONGBOX
+                else -> KeyBackend.STRONGBOX
             }
             val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
             keys[alias] = key

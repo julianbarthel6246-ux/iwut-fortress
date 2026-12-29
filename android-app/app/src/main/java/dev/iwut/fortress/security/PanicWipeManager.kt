@@ -20,6 +20,7 @@ class PanicWipeManager(
 
     suspend fun executeFullWipe(
         onCancelSystemIntegrations: suspend () -> Unit = defaultCancelSystemIntegrations,
+        preferTeeAfterWipe: Boolean = false,
     ) {
         // 1. Clear Rust in-memory session and zero Session KEK silently without flashing lock UI
         runCatchingCancellable { clearRustSession() }
@@ -44,7 +45,7 @@ class PanicWipeManager(
             File(appContext.cacheDir, SHARED_QR_DIR).deleteRecursively()
 
             // 4. Destroy KeyStore keys and synchronously wipe SharedPreferences
-            vault.wipeAllKeysAndPrefs()
+            vault.wipeAllKeysAndPrefs(preferTeeAfterWipe = preferTeeAfterWipe)
         }
         sessionLock.refreshStateAfterDisableOrReset()
 

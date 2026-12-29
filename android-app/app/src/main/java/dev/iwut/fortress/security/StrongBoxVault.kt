@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 import java.security.KeyStore
+import java.security.KeyStoreException
 import java.security.ProviderException
 import java.security.SecureRandom
 import java.util.Arrays
@@ -27,18 +28,30 @@ enum class KeyBackend {
     TEE,
 }
 
+enum class VaultFailureReason {
+    TRANSIENT_HARDWARE,
+    KEY_MISSING,
+    INVALIDATED_OR_CORRUPT,
+}
+
 class VaultAuthRequiredException(cause: Throwable? = null) :
     SecurityException("Biometric authentication required", cause)
 
 class VaultBiometricInvalidatedException(cause: Throwable? = null) :
     SecurityException("Biometric key permanently invalidated by enrollment change", cause)
 
-class VaultDecryptionException(message: String, cause: Throwable? = null) :
-    SecurityException(message, cause)
+class VaultKeyMissingException(alias: String, cause: Throwable? = null) :
+    SecurityException("Hardware key '$alias' is missing", cause)
+
+class VaultDecryptionException(
+    message: String,
+    cause: Throwable? = null,
+    val reason: VaultFailureReason = VaultFailureReason.INVALIDATED_OR_CORRUPT,
+) : SecurityException(message, cause)
 
 internal interface HardwareKeyProvider {
     fun hasKey(alias: String): Boolean
-    fun getOrCreateTier1Key(alias: String): Pair<SecretKey, KeyBackend>
+    fun getOrCreateTier1Key(alias: String, forceTee: Boolean = false): Pair<SecretKey, KeyBackend>
     fun createTier2BioKey(alias: String): Pair<SecretKey, KeyBackend>
     fun getExistingKey(alias: String): SecretKey?
     fun deleteKey(alias: String)
@@ -54,18 +67,18 @@ private class AndroidKeyStoreProvider(
 
     override fun hasKey(alias: String): Boolean = keyStore().containsAlias(alias)
 
-    override fun getOrCreateTier1Key(alias: String): Pair<SecretKey, KeyBackend> {
+    override fun getOrCreateTier1Key(alias: String, forceTee: Boolean): Pair<SecretKey, KeyBackend> {
         val ks = keyStore()
         (ks.getKey(alias, null) as? SecretKey)?.let { existing ->
-            val inferred = if (deviceHasStrongBox) KeyBackend.STRONGBOX else KeyBackend.TEE
+            val inferred = if (deviceHasStrongBox && !forceTee) KeyBackend.STRONGBOX else KeyBackend.TEE
             return existing to inferred
         }
-        return generateAesKey(alias, requireBioAuth = false)
+        return generateAesKey(alias, requireBioAuth = false, forceTee = forceTee)
     }
 
     override fun createTier2BioKey(alias: String): Pair<SecretKey, KeyBackend> {
         deleteKey(alias)
-        return generateAesKey(alias, requireBioAuth = true)
+        return generateAesKey(alias, requireBioAuth = true, forceTee = false)
     }
 
     override fun getExistingKey(alias: String): SecretKey? =
@@ -90,19 +103,26 @@ private class AndroidKeyStoreProvider(
     }
 
     override fun createDecryptCipher(alias: String, iv: ByteArray, isTier2: Boolean): Cipher {
+        // Never silently regenerate a missing key during decrypt — overwriting the alias
+        // destroys any chance of recovering the encrypted slot.
         val key = if (isTier2) {
             getExistingKey(alias)
                 ?: throw VaultBiometricInvalidatedException()
         } else {
-            getOrCreateTier1Key(alias).first
+            getExistingKey(alias)
+                ?: throw VaultKeyMissingException(alias)
         }
         return Cipher.getInstance(TRANSFORMATION).apply {
             init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
         }
     }
 
-    private fun generateAesKey(alias: String, requireBioAuth: Boolean): Pair<SecretKey, KeyBackend> {
-        if (deviceHasStrongBox) {
+    private fun generateAesKey(
+        alias: String,
+        requireBioAuth: Boolean,
+        forceTee: Boolean,
+    ): Pair<SecretKey, KeyBackend> {
+        if (deviceHasStrongBox && !forceTee) {
             try {
                 return buildAndGenerateKey(alias, requireBioAuth, useStrongBox = true) to KeyBackend.STRONGBOX
             } catch (_: ProviderException) {
@@ -453,9 +473,13 @@ class StrongBoxVault internal constructor(
         _revision.value += 1
     }
 
-    fun wipeAllKeysAndPrefs() = synchronized(lock) {
+    fun wipeAllKeysAndPrefs(preferTeeAfterWipe: Boolean = false) = synchronized(lock) {
         try {
-            commitOrThrow(prefs.edit().clear())
+            val editor = prefs.edit().clear()
+            if (preferTeeAfterWipe) {
+                editor.putBoolean(KEY_PREFER_TEE_TIER1, true)
+            }
+            commitOrThrow(editor)
         } finally {
             runCatching { keyProvider.deleteKey(BG_KEY_ALIAS) }
             runCatching { keyProvider.deleteKey(BIO_KEY_ALIAS) }
@@ -465,7 +489,8 @@ class StrongBoxVault internal constructor(
 
     private fun ensureTier1KeyLocked() {
         if (!keyProvider.hasKey(BG_KEY_ALIAS)) {
-            val (_, backend) = keyProvider.getOrCreateTier1Key(BG_KEY_ALIAS)
+            val forceTee = prefs.getBoolean(KEY_PREFER_TEE_TIER1, false)
+            val (_, backend) = keyProvider.getOrCreateTier1Key(BG_KEY_ALIAS, forceTee = forceTee)
             recordKeyBackendLocked(backend)
         }
     }
@@ -509,15 +534,55 @@ class StrongBoxVault internal constructor(
     private fun decryptWithTier1Locked(slot: String, obj: JSONObject): ByteArray {
         val iv = decodeBase64Field(slot, obj, JSON_IV)
         val ct = decodeBase64Field(slot, obj, JSON_CT)
-        return try {
-            val cipher = keyProvider.createDecryptCipher(BG_KEY_ALIAS, iv, isTier2 = false)
-            cipher.updateAAD(buildAad(slot, TIER_BG))
-            cipher.doFinal(ct)
-        } catch (e: Exception) {
-            throw VaultDecryptionException("Failed to decrypt vault slot '$slot'", e)
+        var lastError: Exception? = null
+        try {
+            for (attempt in TIER1_DECRYPT_RETRY_DELAYS_MS.indices) {
+                try {
+                    val cipher = keyProvider.createDecryptCipher(BG_KEY_ALIAS, iv, isTier2 = false)
+                    cipher.updateAAD(buildAad(slot, TIER_BG))
+                    return cipher.doFinal(ct)
+                } catch (e: VaultKeyMissingException) {
+                    throw VaultDecryptionException(
+                        message = "Failed to decrypt vault slot '$slot' (key missing)",
+                        cause = e,
+                        reason = VaultFailureReason.KEY_MISSING,
+                    )
+                } catch (e: Exception) {
+                    lastError = e
+                    val isTransient = isTransientKeystoreError(e)
+                    if (!isTransient || attempt == TIER1_DECRYPT_RETRY_DELAYS_MS.lastIndex) {
+                        val reason = classifyTier1Failure(e)
+                        throw VaultDecryptionException(
+                            message = "Failed to decrypt vault slot '$slot' (${e.javaClass.simpleName})",
+                            cause = e,
+                            reason = reason,
+                        )
+                    }
+                    val delayMs = TIER1_DECRYPT_RETRY_DELAYS_MS[attempt]
+                    if (delayMs > 0L) {
+                        runCatching { Thread.sleep(delayMs) }
+                    }
+                }
+            }
+            val err = lastError
+            throw VaultDecryptionException(
+                message = "Failed to decrypt vault slot '$slot'",
+                cause = err,
+                reason = err?.let(::classifyTier1Failure) ?: VaultFailureReason.INVALIDATED_OR_CORRUPT,
+            )
         } finally {
             Arrays.fill(ct, 0.toByte())
         }
+    }
+
+    private fun isTransientKeystoreError(e: Throwable): Boolean =
+        e is ProviderException || e is KeyStoreException
+
+    private fun classifyTier1Failure(e: Throwable): VaultFailureReason = when (e) {
+        is VaultKeyMissingException -> VaultFailureReason.KEY_MISSING
+        is KeyPermanentlyInvalidatedException -> VaultFailureReason.INVALIDATED_OR_CORRUPT
+        is ProviderException, is KeyStoreException -> VaultFailureReason.TRANSIENT_HARDWARE
+        else -> VaultFailureReason.INVALIDATED_OR_CORRUPT
     }
 
     private fun encryptWithSessionKek(slot: String, plaintext: ByteArray, sessionKek: ByteArray): String {
@@ -597,6 +662,8 @@ class StrongBoxVault internal constructor(
 
         private const val KEY_BIO_LOCK_ENABLED = "bio_lock_enabled"
         private const val KEY_BACKEND = "key_backend"
+        private const val KEY_PREFER_TEE_TIER1 = "prefer_tee_tier1"
+        private val TIER1_DECRYPT_RETRY_DELAYS_MS = longArrayOf(120L, 280L, 0L)
 
         const val SLOT_DB_KEY = "sqlcipher_master_key"
         const val SLOT_WRAPPED_SESSION_KEK = "wrapped_session_kek"

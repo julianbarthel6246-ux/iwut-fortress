@@ -90,20 +90,26 @@ class FortressApp : Application(), Configuration.Provider {
         activeRepository ?: initMutex.withLock {
             activeRepository ?: withContext(Dispatchers.IO) {
                 val db = EncryptedDatabase.getInstance(this@FortressApp, vault)
-                val settings = db.campusDao().getSettings()
-                val visitorId = vault.getOrCreateVisitorId { generateVisitorId() }
-                val session = IwutSession(
-                    visitorId = visitorId,
-                    strictPinning = settings?.strictTlsPinning ?: true,
-                )
-                CampusRepository(
-                    db = db,
-                    vault = vault,
-                    sessionLock = sessionLock,
-                    bridge = UniffiCampusProtocolBridge(session),
-                ).also { repo ->
-                    repo.ensureDefaults()
-                    activeRepository = repo
+                try {
+                    val settings = db.campusDao().getSettings()
+                    val visitorId = vault.getOrCreateVisitorId { generateVisitorId() }
+                    val session = IwutSession(
+                        visitorId = visitorId,
+                        strictPinning = settings?.strictTlsPinning ?: true,
+                    )
+                    CampusRepository(
+                        db = db,
+                        vault = vault,
+                        sessionLock = sessionLock,
+                        bridge = UniffiCampusProtocolBridge(session),
+                    ).also { repo ->
+                        repo.ensureDefaults()
+                        activeRepository = repo
+                    }
+                } catch (e: Exception) {
+                    // Never retain a broken SQLCipher handle across retries.
+                    EncryptedDatabase.closeAndResetInstance()
+                    throw e
                 }
             }
         }

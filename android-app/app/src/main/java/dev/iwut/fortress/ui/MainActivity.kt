@@ -25,6 +25,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -35,15 +36,25 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -60,6 +71,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -72,6 +84,7 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -88,14 +101,18 @@ import dev.iwut.fortress.notification.ReminderScheduler
 import dev.iwut.fortress.qr.QrScannerScreen
 import dev.iwut.fortress.sandbox.IsolatedShareParserClient
 import dev.iwut.fortress.security.LockState
+import dev.iwut.fortress.security.VaultDecryptionException
+import dev.iwut.fortress.security.VaultFailureReason
 import dev.iwut.fortress.ui.campus.CampusScreen
 import dev.iwut.fortress.ui.campus.CampusViewModel
 import dev.iwut.fortress.ui.campus.ExamsScreen
 import dev.iwut.fortress.ui.campus.GradesScreen
 import dev.iwut.fortress.ui.campus.NotificationsScreen
+import dev.iwut.fortress.ui.components.AppleConfirmSheet
 import dev.iwut.fortress.ui.components.FloatingNavBar
 import dev.iwut.fortress.ui.components.FortressTab
 import dev.iwut.fortress.ui.components.SpatialNavSpring
+import dev.iwut.fortress.ui.components.SquircleShape
 import dev.iwut.fortress.ui.home.HomeScreen
 import dev.iwut.fortress.ui.schedule.CourseDetailBottomSheet
 import dev.iwut.fortress.ui.schedule.CourseQrShareSheet
@@ -240,7 +257,8 @@ private fun FortressRoot(
     var repoGeneration by rememberSaveable { mutableIntStateOf(0) }
     var isWiping by remember { mutableStateOf(false) }
     var showPostWipeNotice by remember { mutableStateOf(false) }
-    var initError by remember { mutableStateOf<String?>(null) }
+    var initFailure by remember { mutableStateOf<InitFailureInfo?>(null) }
+    var showInitResetConfirm by remember { mutableStateOf(false) }
     val lockState by app.sessionLock.lockState.collectAsState()
     val pendingDeepLink by pendingDeepLinkFlow.collectAsState()
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -263,10 +281,12 @@ private fun FortressRoot(
     }
 
     LaunchedEffect(repoGeneration, isWiping) {
-        if (isWiping || repository != null || initError != null) return@LaunchedEffect
+        if (isWiping || repository != null || initFailure != null) return@LaunchedEffect
         runCatchingCancellable { app.getRepository() }
             .onSuccess { repository = it }
-            .onFailure { err -> initError = err.message ?: "存储初始化失败" }
+            .onFailure { err ->
+                initFailure = buildInitFailureInfo(err, app.vault.isStrongBoxActive())
+            }
     }
 
     // Hoisted outside lock/wipe branches so mid-swipe lock or panic wipe always resets sub-route state.
@@ -277,10 +297,11 @@ private fun FortressRoot(
         }
     }
 
-    fun beginPanicWipe() {
+    fun beginPanicWipe(preferTeeAfterWipe: Boolean = false) {
         if (isWiping) return
         isWiping = true
-        initError = null
+        initFailure = null
+        showInitResetConfirm = false
         showPostWipeNotice = false
         onApplyFlagSecure(true)
         subRoute = SubRoute.NONE
@@ -293,14 +314,20 @@ private fun FortressRoot(
             // Clear all ViewModels (cancelling all Room Flow collectors) BEFORE closing/deleting SQLCipher DB.
             activity.viewModelStore.clear()
             runCatchingCancellable {
-                app.panicWipeManager.executeFullWipe()
+                app.panicWipeManager.executeFullWipe(preferTeeAfterWipe = preferTeeAfterWipe)
             }.onSuccess {
                 showPostWipeNotice = true
                 selectedTab = FortressTab.PROFILE
                 repoGeneration += 1
                 isWiping = false
             }.onFailure { err ->
-                initError = err.message ?: "清除数据失败"
+                initFailure = InitFailureInfo(
+                    title = "清除数据未完成",
+                    description = formatFriendlyError(err),
+                    detail = err.javaClass.simpleName,
+                    isTransient = true,
+                    preferTeeOnReset = false,
+                )
                 isWiping = false
             }
         }
@@ -340,27 +367,22 @@ private fun FortressRoot(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        if (initError != null) {
-                            Column(
-                                modifier = Modifier.padding(24.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
-                                Text(
-                                    text = initError ?: "初始化失败",
-                                    color = MaterialTheme.colorScheme.error,
-                                    textAlign = TextAlign.Center,
-                                )
-                                Button(
-                                    onClick = {
-                                        initError = null
-                                        repoGeneration += 1
-                                    },
-                                ) {
-                                    Text("重试")
-                                }
-                            }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val failure = initFailure
+                        if (failure != null) {
+                            InitFailureRecoveryCard(
+                                failure = failure,
+                                onRetry = {
+                                    initFailure = null
+                                    repoGeneration += 1
+                                },
+                                onRequestReset = { showInitResetConfirm = true },
+                            )
                         } else {
                             CircularProgressIndicator()
                         }
@@ -418,7 +440,7 @@ private fun FortressRoot(
                         subRoute = SubRoute.NONE
                         showQrScanner = false
                         showPostWipeNotice = true
-                        initError = null
+                        initFailure = null
                         repository = null
                         activity.viewModelStore.clear()
                         repoGeneration += 1
@@ -922,10 +944,160 @@ private fun FortressRoot(
                 sessionLock = app.sessionLock,
                 lockState = lockState,
                 onTier2Reset = {
-                    initError = null
+                    initFailure = null
                     WidgetAlarmReceiver.refreshAllAndSchedule(app)
                 },
             )
+        }
+
+        if (showInitResetConfirm) {
+            val failure = initFailure
+            AppleConfirmSheet(
+                title = "重置并重新进入",
+                description = "将清除无法读取的本地加密数据与旧账号缓存，并立即重新初始化应用。进入后可重新绑定账号并同步课表。",
+                confirmText = "重置并进入",
+                destructive = true,
+                onDismiss = { showInitResetConfirm = false },
+                onConfirm = {
+                    beginPanicWipe(preferTeeAfterWipe = failure?.preferTeeOnReset == true)
+                },
+            )
+        }
+    }
+}
+
+private data class InitFailureInfo(
+    val title: String,
+    val description: String,
+    val detail: String?,
+    val isTransient: Boolean,
+    val preferTeeOnReset: Boolean,
+)
+
+private fun buildInitFailureInfo(error: Throwable, isStrongBoxActive: Boolean): InitFailureInfo {
+    val vaultErr = error as? VaultDecryptionException
+        ?: error.cause as? VaultDecryptionException
+    if (vaultErr != null) {
+        val causeName = vaultErr.cause?.javaClass?.simpleName ?: vaultErr.reason.name
+        return when (vaultErr.reason) {
+            VaultFailureReason.TRANSIENT_HARDWARE -> InitFailureInfo(
+                title = "存储暂时不可用",
+                description = "系统存储组件暂时无响应，本地数据仍保留。请稍后点击重试；若重启手机后仍如此，可选择重置。",
+                detail = "原因：$causeName",
+                isTransient = true,
+                preferTeeOnReset = false,
+            )
+            VaultFailureReason.KEY_MISSING, VaultFailureReason.INVALIDATED_OR_CORRUPT -> InitFailureInfo(
+                title = "本地数据无法读取",
+                description = "系统密钥与本地加密数据已不匹配（常见于系统更新或密钥库重置）。你可以先重试，或重置后重新进入并同步课表。",
+                detail = "原因：$causeName",
+                isTransient = false,
+                preferTeeOnReset = isStrongBoxActive,
+            )
+        }
+    }
+    return InitFailureInfo(
+        title = "启动未完成",
+        description = formatFriendlyError(error),
+        detail = error.javaClass.simpleName.takeIf { it.isNotBlank() }?.let { "原因：$it" },
+        isTransient = true,
+        preferTeeOnReset = false,
+    )
+}
+
+@Composable
+private fun InitFailureRecoveryCard(
+    failure: InitFailureInfo,
+    onRetry: () -> Unit,
+    onRequestReset: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = SquircleShape(24.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = 0.6.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(64.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.error.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.WarningAmber,
+                    contentDescription = null,
+                    modifier = Modifier.size(34.dp),
+                    tint = MaterialTheme.colorScheme.error,
+                )
+            }
+            Text(
+                text = failure.title,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = failure.description,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            failure.detail?.let { detailText ->
+                Text(
+                    text = detailText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                    textAlign = TextAlign.Center,
+                )
+            }
+            if (failure.isTransient) {
+                Button(
+                    onClick = onRetry,
+                    shape = SquircleShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                ) {
+                    Text("重试", fontWeight = FontWeight.SemiBold)
+                }
+                TextButton(onClick = onRequestReset) {
+                    Text("重置并进入…", color = MaterialTheme.colorScheme.error)
+                }
+            } else {
+                Button(
+                    onClick = onRequestReset,
+                    shape = SquircleShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = Color.White,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                ) {
+                    Text("重置并进入", fontWeight = FontWeight.SemiBold)
+                }
+                OutlinedButton(
+                    onClick = onRetry,
+                    shape = SquircleShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp),
+                ) {
+                    Text("重试", fontWeight = FontWeight.Medium)
+                }
+            }
         }
     }
 }

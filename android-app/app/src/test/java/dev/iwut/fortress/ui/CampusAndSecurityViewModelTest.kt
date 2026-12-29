@@ -566,7 +566,7 @@ class CampusAndSecurityViewModelTest {
 
         override fun hasKey(alias: String): Boolean = keys.containsKey(alias)
 
-        override fun getOrCreateTier1Key(alias: String): Pair<SecretKey, KeyBackend> {
+        override fun getOrCreateTier1Key(alias: String, forceTee: Boolean): Pair<SecretKey, KeyBackend> {
             keys[alias]?.let { return it to KeyBackend.TEE }
             return generate(alias)
         }
