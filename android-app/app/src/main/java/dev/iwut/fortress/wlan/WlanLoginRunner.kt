@@ -44,7 +44,7 @@ object WlanLoginRunner {
         runnerScope.launch {
             val result = connect(appContext, vault)
             if (showToast) {
-                val msg = result.message?.takeIf { it.isNotBlank() } ?: _state.value.toastText
+                val msg = resolveToastMessage(result)
                 if (msg != null) {
                     withContext(Dispatchers.Main) {
                         Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
@@ -52,6 +52,16 @@ object WlanLoginRunner {
                 }
             }
         }
+    }
+
+    internal fun resolveToastMessage(result: WlanResult): String? = when (result.status) {
+        WlanStatus.CONNECTED -> WlanRunState.Connected.toastText
+        WlanStatus.ALREADY_ONLINE -> WlanRunState.AlreadyOnline.toastText
+        WlanStatus.NOT_ON_WIFI -> WlanRunState.NotOnWifi.toastText
+        WlanStatus.AUTH_FAILED -> result.message?.takeIf { it.isNotBlank() }
+            ?: WlanRunState.AuthFailed.toastText
+        WlanStatus.NETWORK_ERROR -> result.message?.takeIf { it.isNotBlank() }
+            ?: WlanRunState.NetworkError.toastText
     }
 
     suspend fun connect(context: Context, vault: StrongBoxVault): WlanResult {
@@ -90,6 +100,7 @@ object WlanLoginRunner {
                 }
             }
         } catch (e: CancellationException) {
+            _state.value = WlanRunState.Idle
             throw e
         } catch (e: Exception) {
             _state.value = WlanRunState.NetworkError

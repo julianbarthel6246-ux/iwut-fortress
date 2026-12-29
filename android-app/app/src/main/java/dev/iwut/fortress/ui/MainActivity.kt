@@ -38,7 +38,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -86,7 +85,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.fragment.app.FragmentActivity
@@ -793,71 +791,77 @@ private fun FortressRoot(
                         }
 
                         // Stationary interactive 20dp left-edge swipe-back strip BELOW the 52dp top bar
-                        // Placed outside Layer 3's graphicsLayer so touch coordinates never jitter during drag
-                        val flickVelocityPxPerSec = with(density) { 550.dp.toPx() }
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.CenterStart)
-                                .fillMaxHeight()
-                                .statusBarsPadding()
-                                .padding(top = 52.dp)
-                                .width(20.dp)
-                                .pointerInput(activeSubRoute, containerWidthPx) {
-                                    var dragTotal = 0f
-                                    val velocityTracker = VelocityTracker()
-                                    detectHorizontalDragGestures(
-                                        onDragStart = {
-                                            dragTotal = 0f
-                                            velocityTracker.resetTracking()
-                                        },
-                                        onHorizontalDrag = { change, dragAmount ->
-                                            change.consume()
-                                            velocityTracker.addPosition(
-                                                change.uptimeMillis,
-                                                change.position,
-                                            )
-                                            dragTotal = (dragTotal + dragAmount).coerceAtLeast(0f)
-                                            val targetProgress =
-                                                (1f - dragTotal / containerWidthPx).coerceIn(0f, 1f)
-                                            navScope.launch {
-                                                subRouteProgress.snapTo(targetProgress)
-                                            }
-                                        },
-                                        onDragCancel = {
-                                            dragTotal = 0f
-                                            velocityTracker.resetTracking()
-                                            navScope.launch {
-                                                subRouteProgress.animateTo(
-                                                    targetValue = 1f,
-                                                    animationSpec = SpatialNavSpring,
+                        // Mounted only while subRoute != NONE so touches during exit never restore a ghost screen
+                        if (subRoute != SubRoute.NONE) {
+                            val flickVelocityPxPerSec = with(density) { 550.dp.toPx() }
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterStart)
+                                    .fillMaxHeight()
+                                    .statusBarsPadding()
+                                    .padding(top = 52.dp)
+                                    .width(20.dp)
+                                    .pointerInput(activeSubRoute, containerWidthPx) {
+                                        var dragTotal = 0f
+                                        val velocityTracker = VelocityTracker()
+                                        detectHorizontalDragGestures(
+                                            onDragStart = {
+                                                dragTotal = 0f
+                                                velocityTracker.resetTracking()
+                                            },
+                                            onHorizontalDrag = { change, dragAmount ->
+                                                if (subRoute == SubRoute.NONE) return@detectHorizontalDragGestures
+                                                change.consume()
+                                                velocityTracker.addPosition(
+                                                    change.uptimeMillis,
+                                                    change.position,
                                                 )
-                                            }
-                                        },
-                                        onDragEnd = {
-                                            val vx = velocityTracker.calculateVelocity().x
-                                            val shouldPop =
-                                                dragTotal > containerWidthPx * 0.28f ||
-                                                    vx > flickVelocityPxPerSec
-                                            val normalizedVel = -(vx / containerWidthPx).coerceIn(-6f, 6f)
-                                            dragTotal = 0f
-                                            velocityTracker.resetTracking()
-                                            if (shouldPop) {
-                                                pendingPopVelocity = normalizedVel
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                subRoute = SubRoute.NONE
-                                            } else {
+                                                dragTotal = (dragTotal + dragAmount).coerceAtLeast(0f)
+                                                val targetProgress =
+                                                    (1f - dragTotal / containerWidthPx).coerceIn(0f, 1f)
                                                 navScope.launch {
-                                                    subRouteProgress.animateTo(
-                                                        targetValue = 1f,
-                                                        initialVelocity = normalizedVel,
-                                                        animationSpec = SpatialNavSpring,
-                                                    )
+                                                    subRouteProgress.snapTo(targetProgress)
                                                 }
-                                            }
-                                        },
-                                    )
-                                },
-                        )
+                                            },
+                                            onDragCancel = {
+                                                dragTotal = 0f
+                                                velocityTracker.resetTracking()
+                                                if (subRoute != SubRoute.NONE) {
+                                                    navScope.launch {
+                                                        subRouteProgress.animateTo(
+                                                            targetValue = 1f,
+                                                            animationSpec = SpatialNavSpring,
+                                                        )
+                                                    }
+                                                }
+                                            },
+                                            onDragEnd = {
+                                                val vx = velocityTracker.calculateVelocity().x
+                                                val shouldPop =
+                                                    dragTotal > containerWidthPx * 0.28f ||
+                                                        vx > flickVelocityPxPerSec
+                                                val normalizedVel = -(vx / containerWidthPx).coerceIn(-6f, 6f)
+                                                dragTotal = 0f
+                                                velocityTracker.resetTracking()
+                                                if (subRoute == SubRoute.NONE) return@detectHorizontalDragGestures
+                                                if (shouldPop) {
+                                                    pendingPopVelocity = normalizedVel
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    subRoute = SubRoute.NONE
+                                                } else {
+                                                    navScope.launch {
+                                                        subRouteProgress.animateTo(
+                                                            targetValue = 1f,
+                                                            initialVelocity = normalizedVel,
+                                                            animationSpec = SpatialNavSpring,
+                                                        )
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    },
+                            )
+                        }
                     }
 
                     // Full-screen offline QR scanner overlay with smooth spatial spring reveal
@@ -945,6 +949,9 @@ private fun FortressRoot(
                 lockState = lockState,
                 onTier2Reset = {
                     initFailure = null
+                    if (repository == null) {
+                        repoGeneration += 1
+                    }
                     WidgetAlarmReceiver.refreshAllAndSchedule(app)
                 },
             )
@@ -975,8 +982,9 @@ private data class InitFailureInfo(
 )
 
 private fun buildInitFailureInfo(error: Throwable, isStrongBoxActive: Boolean): InitFailureInfo {
-    val vaultErr = error as? VaultDecryptionException
-        ?: error.cause as? VaultDecryptionException
+    val vaultErr = generateSequence(error) { it.cause }
+        .filterIsInstance<VaultDecryptionException>()
+        .firstOrNull()
     if (vaultErr != null) {
         val causeName = vaultErr.cause?.javaClass?.simpleName ?: vaultErr.reason.name
         return when (vaultErr.reason) {

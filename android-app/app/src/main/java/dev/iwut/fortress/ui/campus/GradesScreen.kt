@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.sp
 import dev.iwut.fortress.data.GradeEntity
 import dev.iwut.fortress.ui.components.AnimatedSyncIcon
 import dev.iwut.fortress.ui.components.AppleSubScreenScaffold
+import dev.iwut.fortress.ui.components.AppleTopBarIconButton
 import dev.iwut.fortress.ui.components.FortressBottomSheet
 import dev.iwut.fortress.ui.components.RollingCounterText
 import dev.iwut.fortress.ui.components.SquircleShape
@@ -112,26 +113,16 @@ fun GradesScreen(
         onBack = onBack,
         modifier = modifier,
         actions = {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(
-                    0.5.dp,
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                ),
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .bounceClickable(enabled = !isSyncing, scaleDown = 0.88f, onClick = onSyncGrades),
+            AppleTopBarIconButton(
+                enabled = !isSyncing,
+                onClick = onSyncGrades,
             ) {
-                androidx.compose.foundation.layout.Box(contentAlignment = Alignment.Center) {
-                    AnimatedSyncIcon(
-                        isSyncing = isSyncing,
-                        contentDescription = "同步成绩",
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
+                AnimatedSyncIcon(
+                    isSyncing = isSyncing,
+                    contentDescription = "同步成绩",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(19.dp),
+                )
             }
         },
     ) {

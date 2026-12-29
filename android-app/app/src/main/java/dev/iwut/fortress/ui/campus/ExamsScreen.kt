@@ -24,10 +24,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -49,6 +47,7 @@ import dev.iwut.fortress.notification.ExamStatus
 import dev.iwut.fortress.ui.components.AnimatedSyncIcon
 import dev.iwut.fortress.ui.components.AppleExpandableChevron
 import dev.iwut.fortress.ui.components.AppleSubScreenScaffold
+import dev.iwut.fortress.ui.components.AppleTopBarIconButton
 import dev.iwut.fortress.ui.components.SquircleShape
 import dev.iwut.fortress.ui.components.bounceClickable
 import dev.iwut.fortress.ui.components.staggeredEntrance
@@ -105,26 +104,16 @@ fun ExamsScreen(
         onBack = onBack,
         modifier = modifier,
         actions = {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(
-                    0.5.dp,
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                ),
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .bounceClickable(enabled = !isSyncing, scaleDown = 0.88f, onClick = onSyncExams),
+            AppleTopBarIconButton(
+                enabled = !isSyncing,
+                onClick = onSyncExams,
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    AnimatedSyncIcon(
-                        isSyncing = isSyncing,
-                        contentDescription = "同步考试",
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
+                AnimatedSyncIcon(
+                    isSyncing = isSyncing,
+                    contentDescription = "同步考试",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(19.dp),
+                )
             }
         },
     ) {
@@ -179,13 +168,18 @@ fun ExamsScreen(
                 }
             } else {
                 itemsIndexed(arrangedExams, key = { _, exam -> exam.id }) { idx, exam ->
-                    val alreadySeen = !seenExamIds.add(exam.id)
+                    val alreadySeen = exam.id in seenExamIds
                     ExamCard(
                         exam = exam,
                         nowMs = nowMs,
                         modifier = Modifier
                             .animateItem()
-                            .staggeredEntrance(idx, key = exam.id, skip = alreadySeen),
+                            .staggeredEntrance(
+                                idx,
+                                key = exam.id,
+                                skip = alreadySeen,
+                                onFinished = { seenExamIds.add(exam.id) },
+                            ),
                     )
                 }
 

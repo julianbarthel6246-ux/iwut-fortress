@@ -119,6 +119,24 @@ class ScheduleViewModel(
 
     @Volatile
     private var hasInitializedWeek: Boolean = false
+    private var activeSyncJob: kotlinx.coroutines.Job? = null
+    private var syncGeneration: Long = 0L
+
+    private fun launchSyncTask(block: suspend (gen: Long) -> Unit) {
+        activeSyncJob?.cancel()
+        val gen = ++syncGeneration
+        activeSyncJob = viewModelScope.launch {
+            try {
+                block(gen)
+            } finally {
+                if (syncGeneration == gen) {
+                    activeSyncJob = null
+                }
+            }
+        }
+    }
+
+    private fun isSyncCurrent(gen: Long): Boolean = syncGeneration == gen
 
     private val _uiState = MutableStateFlow(
         ScheduleUiState(
@@ -198,6 +216,9 @@ class ScheduleViewModel(
     }
 
     fun clearSyncState() {
+        syncGeneration += 1
+        activeSyncJob?.cancel()
+        activeSyncJob = null
         _uiState.update {
             it.copy(
                 syncState = SyncState.Idle,
@@ -310,17 +331,20 @@ class ScheduleViewModel(
 
     fun cancelSmsChallenge() {
         if (_uiState.value.syncState is SyncState.SmsChallenge) {
-            _uiState.update { it.copy(syncState = SyncState.Idle) }
+            clearSyncState()
         }
     }
 
     fun startMobileAuth(serviceUrl: String = MobileAuthState.DEFAULT_MOBILE_SERVICE_URL) {
-        viewModelScope.launch {
+        activeSyncJob?.cancel()
+        val gen = ++syncGeneration
+        activeSyncJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(syncState = SyncState.MobileAuth(MobileAuthState(serviceUrl = serviceUrl, loading = true)))
             }
             runCatchingCancellable { repository.fetchMobileCaptcha() }
                 .onSuccess { bytes ->
+                    if (!isSyncCurrent(gen)) return@onSuccess
                     _uiState.update {
                         it.copy(
                             syncState = SyncState.MobileAuth(
@@ -330,6 +354,7 @@ class ScheduleViewModel(
                     }
                 }
                 .onFailure { err ->
+                    if (!isSyncCurrent(gen)) return@onFailure
                     _uiState.update {
                         it.copy(
                             syncState = SyncState.MobileAuth(
@@ -347,12 +372,15 @@ class ScheduleViewModel(
 
     fun refreshMobileCaptcha() {
         val current = (_uiState.value.syncState as? SyncState.MobileAuth)?.state ?: return
-        viewModelScope.launch {
+        activeSyncJob?.cancel()
+        val gen = ++syncGeneration
+        activeSyncJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(syncState = SyncState.MobileAuth(current.copy(loading = true, error = null)))
             }
             runCatchingCancellable { repository.fetchMobileCaptcha() }
                 .onSuccess { bytes ->
+                    if (!isSyncCurrent(gen)) return@onSuccess
                     _uiState.update {
                         it.copy(
                             syncState = SyncState.MobileAuth(
@@ -362,6 +390,7 @@ class ScheduleViewModel(
                     }
                 }
                 .onFailure { err ->
+                    if (!isSyncCurrent(gen)) return@onFailure
                     _uiState.update {
                         it.copy(
                             syncState = SyncState.MobileAuth(
@@ -383,7 +412,9 @@ class ScheduleViewModel(
             }
             return
         }
-        viewModelScope.launch {
+        activeSyncJob?.cancel()
+        val gen = ++syncGeneration
+        activeSyncJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     syncState = SyncState.MobileAuth(
@@ -393,6 +424,7 @@ class ScheduleViewModel(
             }
             runCatchingCancellable { repository.sendMobileSms(trimmedMobile, trimmedCaptcha) }
                 .onSuccess {
+                    if (!isSyncCurrent(gen)) return@onSuccess
                     _uiState.update {
                         it.copy(
                             syncState = SyncState.MobileAuth(
@@ -408,6 +440,7 @@ class ScheduleViewModel(
                     }
                 }
                 .onFailure { err ->
+                    if (!isSyncCurrent(gen)) return@onFailure
                     _uiState.update {
                         it.copy(
                             syncState = SyncState.MobileAuth(
@@ -434,7 +467,9 @@ class ScheduleViewModel(
             }
             return
         }
-        viewModelScope.launch {
+        activeSyncJob?.cancel()
+        val gen = ++syncGeneration
+        activeSyncJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     syncState = SyncState.MobileAuth(
@@ -455,8 +490,10 @@ class ScheduleViewModel(
                     serviceUrl = current.serviceUrl,
                     account = account,
                 )
+                if (!isSyncCurrent(gen)) return@launch
                 _uiState.update { it.copy(syncState = SyncState.Loading("正在绑定身份信息…")) }
                 repository.bindProfileFromActiveSession()
+                if (!isSyncCurrent(gen)) return@launch
                 _uiState.update { it.copy(syncState = SyncState.Loading("正在同步课表…")) }
                 val result = repository.syncScheduleFromActiveSession()
                 if (result.changeNotices.isNotEmpty()) {
@@ -464,6 +501,7 @@ class ScheduleViewModel(
                 }
                 repository.dispatchScheduleMutated(onScheduleMutated)
                 hasInitializedWeek = false
+                if (!isSyncCurrent(gen)) return@launch
                 _uiState.update {
                     it.copy(
                         syncState = SyncState.Success(
@@ -475,6 +513,7 @@ class ScheduleViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: IwutException.MobileAccountSelectionRequired) {
+                if (!isSyncCurrent(gen)) return@launch
                 _uiState.update {
                     it.copy(
                         syncState = SyncState.MobileAuth(
@@ -490,6 +529,7 @@ class ScheduleViewModel(
                     )
                 }
             } catch (e: Exception) {
+                if (!isSyncCurrent(gen)) return@launch
                 _uiState.update {
                     it.copy(
                         syncState = SyncState.MobileAuth(
@@ -507,13 +547,15 @@ class ScheduleViewModel(
     }
 
     fun startLabSync() {
-        viewModelScope.launch {
+        launchSyncTask { gen ->
             _uiState.update { it.copy(syncState = SyncState.Loading("正在获取实验系统验证码…")) }
             runCatchingCancellable { repository.fetchLabCaptcha() }
                 .onSuccess { captcha ->
+                    if (!isSyncCurrent(gen)) return@onSuccess
                     _uiState.update { it.copy(syncState = SyncState.LabCaptchaPrompt(captcha)) }
                 }
                 .onFailure { err ->
+                    if (!isSyncCurrent(gen)) return@onFailure
                     _uiState.update { it.copy(syncState = SyncState.Error(formatFriendlyError(err))) }
                 }
         }

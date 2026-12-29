@@ -278,10 +278,6 @@ fun HomeScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            val tabLabels = listOf(
-                "今日 ${todayCourses.size}",
-                "明日 ${tomorrowCourses.size}",
-            )
             val progress = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
                 .coerceIn(0f, 1f)
             var tab0WidthPx by remember { mutableIntStateOf(0) }
@@ -294,7 +290,7 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(20.dp),
                 ) {
-                    tabLabels.forEachIndexed { index, title ->
+                    for (index in 0..1) {
                         val isSelected = pagerState.currentPage == index
                         val textColor by animateColorAsState(
                             targetValue = if (isSelected) {
@@ -436,7 +432,7 @@ fun HomeScreen(
                                 null
                             }
                             val itemKey = "${page}-${item.course.id}"
-                            val alreadySeen = !seenCourseKeys.add(itemKey)
+                            val alreadySeen = itemKey in seenCourseKeys
                             HomeCourseCard(
                                 item = item,
                                 accentColor = resolveCourseColor(item.course.name, resolvedPalette, 1f),
@@ -448,6 +444,7 @@ fun HomeScreen(
                                     index = index,
                                     key = itemKey,
                                     skip = alreadySeen,
+                                    onFinished = { seenCourseKeys.add(itemKey) },
                                 ),
                             )
                         }

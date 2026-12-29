@@ -114,8 +114,6 @@ fun SecurityScreen(
     onOpenReminders: () -> Unit,
     onOpenCalendarWidget: () -> Unit,
     modifier: Modifier = Modifier,
-    openCasDialogSignal: Int = 0,
-    onConsumeOpenCasSignal: () -> Unit = {},
     openWlanDialogSignal: Int = 0,
     onConsumeOpenWlanSignal: () -> Unit = {},
     onHeroVisibilityChanged: (Boolean) -> Unit = {},
@@ -140,12 +138,6 @@ fun SecurityScreen(
     var showPanicWipeSheet by remember { mutableStateOf(false) }
     var activePrompt by remember { mutableStateOf<BiometricPrompt?>(null) }
 
-    LaunchedEffect(openCasDialogSignal) {
-        if (openCasDialogSignal > 0) {
-            onConsumeOpenCasSignal()
-            editingCredential = CredentialTarget.CAS
-        }
-    }
     LaunchedEffect(openWlanDialogSignal) {
         if (openWlanDialogSignal > 0) {
             onConsumeOpenWlanSignal()

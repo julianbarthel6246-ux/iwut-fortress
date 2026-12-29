@@ -52,10 +52,10 @@ class VaultDecryptionException(
 internal interface HardwareKeyProvider {
     fun hasKey(alias: String): Boolean
     fun getOrCreateTier1Key(alias: String, forceTee: Boolean = false): Pair<SecretKey, KeyBackend>
-    fun createTier2BioKey(alias: String): Pair<SecretKey, KeyBackend>
+    fun createTier2BioKey(alias: String, forceTee: Boolean = false): Pair<SecretKey, KeyBackend>
     fun getExistingKey(alias: String): SecretKey?
     fun deleteKey(alias: String)
-    fun createEncryptCipher(alias: String, isTier2: Boolean): Cipher
+    fun createEncryptCipher(alias: String, isTier2: Boolean, forceTee: Boolean = false): Cipher
     fun createDecryptCipher(alias: String, iv: ByteArray, isTier2: Boolean): Cipher
 }
 
@@ -76,9 +76,9 @@ private class AndroidKeyStoreProvider(
         return generateAesKey(alias, requireBioAuth = false, forceTee = forceTee)
     }
 
-    override fun createTier2BioKey(alias: String): Pair<SecretKey, KeyBackend> {
+    override fun createTier2BioKey(alias: String, forceTee: Boolean): Pair<SecretKey, KeyBackend> {
         deleteKey(alias)
-        return generateAesKey(alias, requireBioAuth = true, forceTee = false)
+        return generateAesKey(alias, requireBioAuth = true, forceTee = forceTee)
     }
 
     override fun getExistingKey(alias: String): SecretKey? =
@@ -91,11 +91,11 @@ private class AndroidKeyStoreProvider(
         }
     }
 
-    override fun createEncryptCipher(alias: String, isTier2: Boolean): Cipher {
+    override fun createEncryptCipher(alias: String, isTier2: Boolean, forceTee: Boolean): Cipher {
         val key = if (isTier2) {
-            getExistingKey(alias) ?: createTier2BioKey(alias).first
+            getExistingKey(alias) ?: createTier2BioKey(alias, forceTee = forceTee).first
         } else {
-            getOrCreateTier1Key(alias).first
+            getOrCreateTier1Key(alias, forceTee = forceTee).first
         }
         return Cipher.getInstance(TRANSFORMATION).apply {
             init(Cipher.ENCRYPT_MODE, key)
@@ -197,6 +197,9 @@ class StrongBoxVault internal constructor(
         val stored = prefs.getString(KEY_BACKEND, null)
         if (stored != null) {
             return runCatching { KeyBackend.valueOf(stored) }.getOrDefault(KeyBackend.TEE)
+        }
+        if (prefs.getBoolean(KEY_PREFER_TEE_TIER1, false)) {
+            return KeyBackend.TEE
         }
         return if (appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)) {
             KeyBackend.STRONGBOX
@@ -300,10 +303,11 @@ class StrongBoxVault internal constructor(
      */
     fun prepareTier2WrapCipher(): Cipher = synchronized(lock) {
         check(!isBiometricLockEnabled()) { "Biometric lock is already enabled" }
-        val (_, backend) = keyProvider.createTier2BioKey(BIO_KEY_ALIAS)
+        val forceTee = prefs.getBoolean(KEY_PREFER_TEE_TIER1, false)
+        val (_, backend) = keyProvider.createTier2BioKey(BIO_KEY_ALIAS, forceTee = forceTee)
         recordKeyBackendLocked(backend)
         return try {
-            keyProvider.createEncryptCipher(BIO_KEY_ALIAS, isTier2 = true)
+            keyProvider.createEncryptCipher(BIO_KEY_ALIAS, isTier2 = true, forceTee = forceTee)
         } catch (e: KeyPermanentlyInvalidatedException) {
             throw VaultBiometricInvalidatedException(e)
         }
@@ -345,10 +349,11 @@ class StrongBoxVault internal constructor(
             val wrapCipher = if (authenticatedEncryptCipher != null) {
                 authenticatedEncryptCipher
             } else {
-                val (_, backend) = keyProvider.createTier2BioKey(BIO_KEY_ALIAS)
+                val forceTee = prefs.getBoolean(KEY_PREFER_TEE_TIER1, false)
+                val (_, backend) = keyProvider.createTier2BioKey(BIO_KEY_ALIAS, forceTee = forceTee)
                 createdNewKey = true
                 recordKeyBackendLocked(backend)
-                keyProvider.createEncryptCipher(BIO_KEY_ALIAS, isTier2 = true)
+                keyProvider.createEncryptCipher(BIO_KEY_ALIAS, isTier2 = true, forceTee = forceTee)
             }
 
             val wrappedPayload = encryptWithCipher(
@@ -527,7 +532,8 @@ class StrongBoxVault internal constructor(
     }
 
     private fun encryptWithTier1Locked(slot: String, plaintext: ByteArray): String {
-        val cipher = keyProvider.createEncryptCipher(BG_KEY_ALIAS, isTier2 = false)
+        val forceTee = prefs.getBoolean(KEY_PREFER_TEE_TIER1, false)
+        val cipher = keyProvider.createEncryptCipher(BG_KEY_ALIAS, isTier2 = false, forceTee = forceTee)
         return encryptWithCipher(slot, plaintext, cipher, TIER_BG)
     }
 

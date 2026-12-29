@@ -1,7 +1,9 @@
 package dev.iwut.fortress.ui
 
 import android.content.Context
-import android.security.keystore.StrongBoxUnavailableException
+import dev.iwut.fortress.testutil.FakeCampusBridge
+import dev.iwut.fortress.testutil.FakeHardwareKeyProvider
+import dev.iwut.fortress.testutil.awaitCondition
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import dev.iwut.fortress.data.AppSettingsEntity
@@ -550,134 +552,6 @@ class CampusAndSecurityViewModelTest {
         assertTrue(parseDetailLines("{not-an-array}").isEmpty())
     }
 
-    private fun awaitUntil(timeoutMs: Long = 5_000L, predicate: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            testDispatcher.scheduler.advanceUntilIdle()
-            if (predicate()) return
-            Thread.sleep(10L)
-        }
-        testDispatcher.scheduler.advanceUntilIdle()
-        assertTrue("Timed out after ${timeoutMs}ms waiting for condition", predicate())
-    }
-
-    private class FakeHardwareKeyProvider : HardwareKeyProvider {
-        private val keys = mutableMapOf<String, SecretKey>()
-
-        override fun hasKey(alias: String): Boolean = keys.containsKey(alias)
-
-        override fun getOrCreateTier1Key(alias: String, forceTee: Boolean): Pair<SecretKey, KeyBackend> {
-            keys[alias]?.let { return it to KeyBackend.TEE }
-            return generate(alias)
-        }
-
-        override fun createTier2BioKey(alias: String): Pair<SecretKey, KeyBackend> = generate(alias)
-
-        override fun getExistingKey(alias: String): SecretKey? = keys[alias]
-
-        override fun deleteKey(alias: String) {
-            keys.remove(alias)
-        }
-
-        override fun createEncryptCipher(alias: String, isTier2: Boolean): Cipher =
-            Cipher.getInstance("AES/GCM/NoPadding").apply {
-                init(Cipher.ENCRYPT_MODE, keys.getValue(alias))
-            }
-
-        override fun createDecryptCipher(alias: String, iv: ByteArray, isTier2: Boolean): Cipher =
-            Cipher.getInstance("AES/GCM/NoPadding").apply {
-                init(Cipher.DECRYPT_MODE, keys.getValue(alias), GCMParameterSpec(128, iv))
-            }
-
-        private fun generate(alias: String): Pair<SecretKey, KeyBackend> {
-            try {
-                throw StrongBoxUnavailableException("test")
-            } catch (_: StrongBoxUnavailableException) {
-                val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
-                keys[alias] = key
-                return key to KeyBackend.TEE
-            }
-        }
-    }
-
-    private class FakeCampusBridge : CampusProtocolBridge {
-        var clearSessionCalled: Boolean = false
-        val strictPinningCalls: MutableList<Boolean> = mutableListOf()
-
-        override suspend fun bindProfile(username: ByteArray, password: ByteArray): StudentProfile =
-            error("unused")
-
-        override suspend fun clearSession() {
-            clearSessionCalled = true
-        }
-
-        override suspend fun fetchBachelorSchedule(
-            username: ByteArray,
-            password: ByteArray,
-            expectedStudentId: String?,
-        ): TermSchedule = error("unused")
-
-        override suspend fun fetchMasterSchedule(
-            username: ByteArray,
-            password: ByteArray,
-            expectedStudentId: String?,
-        ): TermSchedule = error("unused")
-
-        override suspend fun fetchBachelorGrades(
-            username: ByteArray,
-            password: ByteArray,
-            expectedStudentId: String?,
-        ): List<GradeItem> = emptyList()
-
-        override suspend fun fetchBachelorExams(
-            username: ByteArray,
-            password: ByteArray,
-            termCode: String,
-        ): List<ExamItem> = emptyList()
-
-        override suspend fun fetchMasterExams(
-            username: ByteArray,
-            password: ByteArray,
-            expectedStudentId: String?,
-        ): List<ExamItem> = emptyList()
-
-        override suspend fun fetchLabCaptcha(): LabCaptcha = error("unused")
-
-        override suspend fun fetchLabCourses(
-            username: ByteArray,
-            password: ByteArray,
-            captchaKey: String,
-            captchaCode: String,
-            termStartDate: String,
-        ): List<CourseItem> = emptyList()
-
-        override suspend fun submitCasSmsCode(code: String, allowRoot404: Boolean) = Unit
-
-        override suspend fun fetchMobileCaptcha(): ByteArray = ByteArray(0)
-
-        override suspend fun sendMobileSms(mobile: String, captcha: String) = Unit
-
-        override suspend fun loginMobile(
-            mobile: String,
-            code: String,
-            serviceUrl: String,
-            account: String?,
-        ) = Unit
-
-        override suspend fun setStrictPinning(enabled: Boolean) {
-            strictPinningCalls += enabled
-        }
-
-        override fun dedupeCourses(courses: List<CourseItem>): List<CourseItem> = courses
-
-        override fun diffCourseChanges(
-            previous: List<CourseItem>,
-            current: List<CourseItem>,
-            termStart: String,
-            nowMs: Long,
-        ): List<CourseChangeNotice> = emptyList()
-
-        override fun computeGradeSummary(grades: List<GradeItem>): GradeSummary =
-            error("unused")
-    }
+    private fun awaitUntil(timeoutMs: Long = 5_000L, predicate: () -> Boolean) =
+        awaitCondition(testDispatcher, timeoutMs, predicate)
 }

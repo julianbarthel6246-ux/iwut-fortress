@@ -9,7 +9,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,6 +48,7 @@ import dev.iwut.fortress.data.AcademicNotificationEntity
 import dev.iwut.fortress.notification.CampusTime
 import dev.iwut.fortress.ui.components.AppleConfirmSheet
 import dev.iwut.fortress.ui.components.AppleSubScreenScaffold
+import dev.iwut.fortress.ui.components.AppleTopBarIconButton
 import dev.iwut.fortress.ui.components.SquircleShape
 import dev.iwut.fortress.ui.components.bounceClickable
 import org.json.JSONArray
@@ -77,48 +77,28 @@ fun NotificationsScreen(
         modifier = modifier,
         actions = {
             if (notifications.any { !it.isRead }) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(
-                        0.5.dp,
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                    ),
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .bounceClickable(scaleDown = 0.88f, onClick = onMarkAllRead),
+                AppleTopBarIconButton(
+                    size = 34.dp,
+                    onClick = onMarkAllRead,
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.DoneAll,
-                            contentDescription = "全部已读",
-                            modifier = Modifier.size(17.dp),
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.DoneAll,
+                        contentDescription = "全部已读",
+                        modifier = Modifier.size(17.dp),
+                    )
                 }
             }
             if (notifications.isNotEmpty()) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(
-                        0.5.dp,
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                    ),
-                    modifier = Modifier
-                        .padding(start = 6.dp)
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .bounceClickable(scaleDown = 0.88f) { confirmClear = true },
+                AppleTopBarIconButton(
+                    size = 34.dp,
+                    modifier = Modifier.padding(start = 6.dp),
+                    onClick = { confirmClear = true },
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = "清空通知",
-                            modifier = Modifier.size(17.dp),
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "清空通知",
+                        modifier = Modifier.size(17.dp),
+                    )
                 }
             }
         },

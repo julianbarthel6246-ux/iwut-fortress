@@ -124,13 +124,6 @@ class SecurityViewModel(
         failureFallback = "更新防截屏保护失败",
     )
 
-    fun setWidgetPrivacyMask(enabled: Boolean) = updateSetting(
-        transform = { it.copy(widgetPrivacyMask = enabled) },
-        successMessage = if (enabled) "已开启小组件隐私遮罩" else "已关闭小组件隐私遮罩",
-        failureFallback = "更新小组件隐私遮罩失败",
-        afterSave = onRefreshWidgets,
-    )
-
     fun enableBiometricLock(authedEncryptCipher: Cipher) {
         viewModelScope.launch {
             runCatchingCancellable {
@@ -228,8 +221,10 @@ class SecurityViewModel(
         successMessage = "已保存校园网账号",
         failureFallback = "保存校园网账号失败",
         saver = { user, pass ->
-            vault.saveSecret(StrongBoxVault.SLOT_WLAN_USER, user, sessionKek = null)
-            vault.saveSecret(StrongBoxVault.SLOT_WLAN_PASS, pass, sessionKek = null)
+            withContext(Dispatchers.IO) {
+                vault.saveSecret(StrongBoxVault.SLOT_WLAN_USER, user, sessionKek = null)
+                vault.saveSecret(StrongBoxVault.SLOT_WLAN_PASS, pass, sessionKek = null)
+            }
         },
     )
 
@@ -288,13 +283,13 @@ class SecurityViewModel(
         passSlot: String,
         successMessage: String,
         failureFallback: String,
-        afterClear: suspend () -> Unit = {},
     ) {
         viewModelScope.launch {
             runCatchingCancellable {
-                vault.removeSecret(userSlot)
-                vault.removeSecret(passSlot)
-                afterClear()
+                withContext(Dispatchers.IO) {
+                    vault.removeSecret(userSlot)
+                    vault.removeSecret(passSlot)
+                }
                 refreshVaultStatus()
             }.onSuccess {
                 _uiState.update { it.copy(feedbackMessage = successMessage, errorMessage = null) }

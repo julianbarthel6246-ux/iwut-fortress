@@ -120,9 +120,14 @@ class WlanAuthenticator(context: Context) {
                 else -> fallback
             }
         } catch (_: Exception) {
-            // Primary probe already reached 223.5.5.5 with a non-redirect HTTP 2xx-4xx (e.g. 404),
-            // matching upstream tokenteam/iwut when no captive portal intercepts traffic.
-            ProbeOutcome.AlreadyOnline
+            // Only treat a fallback DNS/network error as AlreadyOnline when the primary IP probe
+            // specifically returned HTTP 404 from 223.5.5.5 (matching upstream tokenteam/iwut).
+            // HTTP 200 non-WHUT HTML pages may come from a foreign/offline captive portal.
+            if (primaryOutcome.fromHttp404) {
+                ProbeOutcome.AlreadyOnline
+            } else {
+                ProbeOutcome.Error(primaryOutcome.detail)
+            }
         }
     }
 
@@ -276,7 +281,7 @@ class WlanAuthenticator(context: Context) {
     internal sealed interface ProbeOutcome {
         data object AlreadyOnline : ProbeOutcome
         data class Portal(val nasId: String, val switchIp: String) : ProbeOutcome
-        data class NeedsFallbackCheck(val detail: String) : ProbeOutcome
+        data class NeedsFallbackCheck(val detail: String, val fromHttp404: Boolean) : ProbeOutcome
         data class Error(val detail: String) : ProbeOutcome
     }
 
@@ -307,13 +312,17 @@ class WlanAuthenticator(context: Context) {
                 return extractPortalFromUrl(location)
             }
             if (code == 200 && !bodySnippet.isNullOrBlank()) {
-                val match = HTML_PORTAL_URL_REGEX.find(bodySnippet)?.value
-                if (match != null) {
-                    return extractPortalFromUrl(match)
+                val rawMatch = HTML_PORTAL_URL_REGEX.find(bodySnippet)?.value
+                if (rawMatch != null) {
+                    val unescaped = rawMatch.replace("&amp;", "&", ignoreCase = true)
+                    return extractPortalFromUrl(unescaped)
                 }
             }
             if (code == 404 || code == 200) {
-                return ProbeOutcome.NeedsFallbackCheck("探测响应异常（HTTP $code）")
+                return ProbeOutcome.NeedsFallbackCheck(
+                    detail = "探测响应异常（HTTP $code）",
+                    fromHttp404 = code == 404,
+                )
             }
             return ProbeOutcome.Error("探测响应异常（HTTP $code）")
         }
@@ -327,9 +336,11 @@ class WlanAuthenticator(context: Context) {
                 ?.substringAfter('?', missingDelimiterValue = "")
                 ?.takeIf { it.isNotBlank() }
                 ?.let { "http://$GATEWAY_HOST/?$it".toUri() }
+            val pathFallback = uri.lastPathSegment
+                ?.takeIf { it.isNotBlank() && !it.contains('.') }
             val nasId = uri.getQueryParameter("nasId")?.takeIf { it.isNotBlank() }
                 ?: fragmentQuery?.getQueryParameter("nasId")?.takeIf { it.isNotBlank() }
-                ?: uri.lastPathSegment?.takeIf { it.isNotBlank() }
+                ?: pathFallback
                 ?: return ProbeOutcome.Error("认证门户缺少 nasId 参数")
             val switchIp = uri.getQueryParameter("switchip")
                 ?: fragmentQuery?.getQueryParameter("switchip")

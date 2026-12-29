@@ -23,6 +23,9 @@ import org.robolectric.annotation.Config
 import dev.iwut.fortress.ui.components.decodeSampledBitmap
 import dev.iwut.fortress.ui.tools.parseCustomPaletteColorTokens
 import dev.iwut.fortress.wlan.WlanAuthenticator
+import dev.iwut.fortress.wlan.WlanLoginRunner
+import dev.iwut.fortress.wlan.WlanResult
+import dev.iwut.fortress.wlan.WlanStatus
 import java.io.File
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -368,15 +371,25 @@ class SystemIntegrationsTest {
             fragmentPortal,
         )
 
-        // 200 HTML/JS redirect pointing to WHUT gateway -> Portal
+        // 200 HTML/JS redirect pointing to WHUT gateway with HTML-escaped &amp; -> Portal
         val htmlPortal = WlanAuthenticator.classifyProbeResponse(
             200,
             null,
-            """<script>location.href='http://172.30.21.100/portal?nasId=whut_js_3&switchip=10.3.4.5'</script>""",
+            """<meta http-equiv="refresh" content="0;url=http://172.30.21.100/portal?nasId=whut_js_3&amp;switchip=10.3.4.5">""",
         )
         assertEquals(
             WlanAuthenticator.ProbeOutcome.Portal("whut_js_3", "10.3.4.5"),
             htmlPortal,
+        )
+
+        // Missing nasId with file path (e.g. index.jsp) must return Error, not nasId="index.jsp"
+        val missingNasId = WlanAuthenticator.classifyProbeResponse(
+            302,
+            "http://172.30.21.100/eportal/index.jsp",
+        )
+        assertTrue(
+            "Expected Error for file path missing nasId, got $missingNasId",
+            missingNasId is WlanAuthenticator.ProbeOutcome.Error,
         )
 
         // 302 redirect to non-WHUT captive portal -> Error (not AlreadyOnline!)
@@ -389,14 +402,26 @@ class SystemIntegrationsTest {
             foreignRedirect is WlanAuthenticator.ProbeOutcome.Error,
         )
 
-        // HTTP 404 or plain 200 on 223.5.5.5 -> NeedsFallbackCheck (triggers connect.rom.miui.com/generate_204)
-        assertTrue(
-            WlanAuthenticator.classifyProbeResponse(404, null) is WlanAuthenticator.ProbeOutcome.NeedsFallbackCheck,
-        )
-        assertTrue(
-            WlanAuthenticator.classifyProbeResponse(200, null) is WlanAuthenticator.ProbeOutcome.NeedsFallbackCheck,
-        )
+        // HTTP 404 sets fromHttp404=true; plain HTTP 200 sets fromHttp404=false
+        val fallback404 = WlanAuthenticator.classifyProbeResponse(404, null)
+            as WlanAuthenticator.ProbeOutcome.NeedsFallbackCheck
+        assertTrue(fallback404.fromHttp404)
+
+        val fallback200 = WlanAuthenticator.classifyProbeResponse(200, null)
+            as WlanAuthenticator.ProbeOutcome.NeedsFallbackCheck
+        assertFalse(fallback200.fromHttp404)
+
         assertTrue(WlanAuthenticator.classifyProbeResponse(500, null) is WlanAuthenticator.ProbeOutcome.Error)
+
+        // Localized toast resolution must never let raw gateway "ok" override Chinese success text
+        assertEquals(
+            "已连接校园网",
+            WlanLoginRunner.resolveToastMessage(WlanResult(WlanStatus.CONNECTED, "ok")),
+        )
+        assertEquals(
+            "密码错误",
+            WlanLoginRunner.resolveToastMessage(WlanResult(WlanStatus.AUTH_FAILED, "密码错误")),
+        )
 
         // Section 7 startMin invariant (13:15 == 795 min)
         assertEquals(795, CampusTime.sectionTime(7)?.startMin)

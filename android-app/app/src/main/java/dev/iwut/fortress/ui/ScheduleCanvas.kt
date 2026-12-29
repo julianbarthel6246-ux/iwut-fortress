@@ -86,6 +86,20 @@ internal fun computeDayColumnWeights(coursesInWeek: List<CourseEntity>): FloatAr
 internal fun compactDayNumber(dateLabel: String): String =
     dateLabel.substringAfterLast('/').trim()
 
+private fun computeColumnLayout(
+    totalWidth: Float,
+    colWeights: FloatArray,
+    totalWeight: Float,
+): Pair<FloatArray, FloatArray> {
+    val cols = colWeights.size
+    val colWidths = FloatArray(cols) { totalWidth * (colWeights[it] / totalWeight) }
+    val colLefts = FloatArray(cols + 1)
+    for (c in 0 until cols) {
+        colLefts[c + 1] = colLefts[c] + colWidths[c]
+    }
+    return colWidths to colLefts
+}
+
 internal fun weekHeaderMonthLabel(termStartDate: String, currentWeek: Int): String {
     val startDate = CampusTime.parseLocalDateStrict(termStartDate) ?: return "${currentWeek}周"
     val monday = startDate.plusDays(((currentWeek - 1) * 7).toLong())
@@ -346,12 +360,8 @@ fun ScheduleGrid(
                     ) {
                         // Background grid lines + today highlight (weighted columns)
                         Canvas(modifier = Modifier.fillMaxSize()) {
-                            val cols = 7
-                            val colWidths = FloatArray(cols) { size.width * (colWeights[it] / totalWeight) }
-                            val colLefts = FloatArray(cols + 1)
-                            for (c in 0 until cols) {
-                                colLefts[c + 1] = colLefts[c] + colWidths[c]
-                            }
+                            val (colWidths, colLefts) = computeColumnLayout(size.width, colWeights, totalWeight)
+                            val cols = colWidths.size
                             val rowH = size.height / sections.size.coerceAtLeast(1)
 
                             if (todayDayIndex in 0 until cols) {
@@ -397,12 +407,12 @@ fun ScheduleGrid(
                             },
                             modifier = Modifier.fillMaxSize(),
                         ) { measurables, constraints ->
-                            val cols = 7
-                            val colWidths = FloatArray(cols) { constraints.maxWidth * (colWeights[it] / totalWeight) }
-                            val colLefts = FloatArray(cols + 1)
-                            for (c in 0 until cols) {
-                                colLefts[c + 1] = colLefts[c] + colWidths[c]
-                            }
+                            val (colWidths, colLefts) = computeColumnLayout(
+                                constraints.maxWidth.toFloat(),
+                                colWeights,
+                                totalWeight,
+                            )
+                            val cols = colWidths.size
                             val rowH = constraints.maxHeight / sections.size.coerceAtLeast(1).toFloat()
                             val placeables = measurables.mapIndexed { idx, measurable ->
                                 val (cluster, bounds) = renderedEntries[idx]
@@ -433,12 +443,7 @@ fun ScheduleGrid(
                         // Overlay current-time indicator drawn ABOVE course cards (never hidden behind cards or clipped on Monday)
                         if (todayDayIndex in 0..6 && currentTimeRow != null) {
                             Canvas(modifier = Modifier.fillMaxSize()) {
-                                val cols = 7
-                                val colWidths = FloatArray(cols) { size.width * (colWeights[it] / totalWeight) }
-                                val colLefts = FloatArray(cols + 1)
-                                for (c in 0 until cols) {
-                                    colLefts[c + 1] = colLefts[c] + colWidths[c]
-                                }
+                                val (_, colLefts) = computeColumnLayout(size.width, colWeights, totalWeight)
                                 val rowH = size.height / sections.size.coerceAtLeast(1)
                                 val y = currentTimeRow * rowH
                                 val startX = colLefts[todayDayIndex]

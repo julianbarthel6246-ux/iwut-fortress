@@ -5,15 +5,12 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -110,12 +107,9 @@ import kotlin.math.roundToInt
 import kotlin.math.sign
 
 /**
- * Shared 120Hz-tuned spring physics & easing tokens inspired by
+ * Shared 120Hz-tuned spring physics tokens inspired by
  * `Kyant0/AndroidLiquidGlass` and `fornewid/material-motion-compose`.
  */
-val CupertinoEasing: CubicBezierEasing = CubicBezierEasing(0.2833f, 0.99f, 0.31833f, 0.99f)
-const val CUPERTINO_NAV_DURATION_MS: Int = 380
-
 val SpatialNavSpring = spring<Float>(
     dampingRatio = 0.88f,
     stiffness = 430f,
@@ -280,11 +274,13 @@ fun Modifier.staggeredEntrance(
     index: Int,
     key: Any = Unit,
     skip: Boolean = false,
+    onFinished: () -> Unit = {},
 ): Modifier = composed {
     if (skip) return@composed this
     val progress = remember(key) { Animatable(0f) }
     val density = LocalDensity.current
     val offsetPx = with(density) { 14.dp.toPx() }
+    val latestOnFinished by rememberUpdatedState(onFinished)
     LaunchedEffect(key) {
         withFrameNanos { }
         val delayMs = (index.coerceIn(0, 6) * 26).toLong()
@@ -296,6 +292,7 @@ fun Modifier.staggeredEntrance(
                 stiffness = 430f,
             ),
         )
+        latestOnFinished()
     }
     this.graphicsLayer {
         val p = progress.value

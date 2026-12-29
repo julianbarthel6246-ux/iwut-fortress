@@ -358,7 +358,7 @@ private fun MobileAuthSection(
     onBack: () -> Unit,
 ) {
     var mobile by remember(state.mobile) { mutableStateOf(state.mobile) }
-    var captcha by remember(state.captchaCode) { mutableStateOf(state.captchaCode) }
+    var captcha by remember(state.captchaBytes, state.captchaCode) { mutableStateOf(state.captchaCode) }
     var smsCode by remember(state.smsCode) { mutableStateOf(state.smsCode) }
     var selectedAccount by remember(state.accountOptions, state.selectedAccount) {
         mutableStateOf(state.selectedAccount ?: state.accountOptions.firstOrNull()?.idNumber)

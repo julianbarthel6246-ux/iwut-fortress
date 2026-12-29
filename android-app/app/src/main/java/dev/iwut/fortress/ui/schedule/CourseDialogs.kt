@@ -5,7 +5,6 @@ import android.content.Intent
 import android.graphics.Bitmap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -418,7 +417,7 @@ private suspend fun shareQrBitmap(
 ) {
     val uri = withContext(Dispatchers.IO) {
         runCatching {
-            val dir = File(context.cacheDir, "shared_qr").apply { mkdirs() }
+            val dir = File(context.cacheDir, dev.iwut.fortress.security.PanicWipeManager.SHARED_QR_DIR).apply { mkdirs() }
             val file = File(dir, "course_share.png")
             FileOutputStream(file).use { out ->
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)

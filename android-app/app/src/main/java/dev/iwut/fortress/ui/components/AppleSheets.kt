@@ -43,8 +43,6 @@ import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material3.BottomSheetDefaults
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -72,6 +70,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -235,30 +234,58 @@ fun AppleConfirmSheet(
                     )
                 }
             }
-            Button(
-                onClick = onConfirm,
+            Surface(
                 shape = SquircleShape(14.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (destructive) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    },
-                    contentColor = Color.White,
-                ),
+                color = if (destructive) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.primary
+                },
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
                     .bounceClickable(scaleDown = 0.96f, onClick = onConfirm),
             ) {
-                Text(
-                    text = confirmText,
-                    fontSize = 15.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    softWrap = false,
-                )
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = confirmText,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
             }
+        }
+    }
+}
+
+/**
+ * Circular translucent icon button used inside [AppleSubScreenScaffold] top bars.
+ */
+@Composable
+fun AppleTopBarIconButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    size: Dp = 36.dp,
+    content: @Composable () -> Unit,
+) {
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = 0.5.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+        ),
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .bounceClickable(enabled = enabled, scaleDown = 0.88f, onClick = onClick),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            content()
         }
     }
 }
