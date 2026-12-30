@@ -74,7 +74,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -128,6 +127,7 @@ import dev.iwut.fortress.ui.tools.ToolsViewModel
 import dev.iwut.fortress.util.runCatchingCancellable
 import dev.iwut.fortress.widget.WidgetAlarmReceiver
 import dev.iwut.fortress.wlan.WlanLoginRunner
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
@@ -361,6 +361,15 @@ private fun FortressRoot(
             }
         } else if (loadedRepo == null) {
             if (lockState == LockState.Unlocked) {
+                var showLoadingSpinner by remember { mutableStateOf(false) }
+                LaunchedEffect(loadedRepo, initFailure) {
+                    if (initFailure != null) {
+                        showLoadingSpinner = false
+                    } else {
+                        delay(250L)
+                        showLoadingSpinner = true
+                    }
+                }
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
@@ -381,7 +390,7 @@ private fun FortressRoot(
                                 },
                                 onRequestReset = { showInitResetConfirm = true },
                             )
-                        } else {
+                        } else if (showLoadingSpinner) {
                             CircularProgressIndicator()
                         }
                     }
@@ -480,9 +489,8 @@ private fun FortressRoot(
                 val navScope = rememberCoroutineScope()
                 val haptic = LocalHapticFeedback.current
                 val density = LocalDensity.current
-                val maxBlurPx = with(density) { 7.dp.toPx() }
                 val navTuckPx = with(density) { 36.dp.toPx() }
-                val subRouteLiftPx = with(density) { 22.dp.toPx() }
+                val subRouteLiftPx = with(density) { 14.dp.toPx() }
                 val sharedAxisSlidePx = with(density) { 26.dp.roundToPx() }
                 val edgeShadowWidth = 20.dp
                 val edgeShadowWidthPx = with(density) { edgeShadowWidth.toPx() }
@@ -523,43 +531,15 @@ private fun FortressRoot(
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val containerWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
 
-                    // Layer 1: Root 4-tab content recedes smoothly in Z-depth with quantized API 31+ hardware blur
-                    val lastBlurStep = remember { intArrayOf(-1) }
-                    val cachedBlurEffect = remember { arrayOfNulls<androidx.compose.ui.graphics.RenderEffect>(1) }
+                    // Layer 1: Root 4-tab content recedes smoothly in Z-depth via pure GPU scale
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
                                 val p = subRouteProgress.value.coerceIn(0f, 1f)
-                                val bgScale = 1f - 0.045f * p
+                                val bgScale = 1f - 0.035f * p
                                 scaleX = bgScale
                                 scaleY = bgScale
-                                alpha = 1f - 0.10f * p
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                    val step = if (p > 0.01f && p < 0.999f) {
-                                        (p * 14f).toInt().coerceIn(1, 14)
-                                    } else if (p >= 0.999f) {
-                                        14
-                                    } else {
-                                        0
-                                    }
-                                    if (step != lastBlurStep[0]) {
-                                        lastBlurStep[0] = step
-                                        cachedBlurEffect[0] = if (step > 0) {
-                                            val blurPx = (step / 14f * maxBlurPx).coerceAtLeast(0.5f)
-                                            android.graphics.RenderEffect
-                                                .createBlurEffect(
-                                                    blurPx,
-                                                    blurPx,
-                                                    android.graphics.Shader.TileMode.CLAMP,
-                                                )
-                                                .asComposeRenderEffect()
-                                        } else {
-                                            null
-                                        }
-                                    }
-                                    renderEffect = cachedBlurEffect[0]
-                                }
                             },
                     ) {
                         AnimatedContent(
@@ -692,7 +672,7 @@ private fun FortressRoot(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .graphicsLayer { alpha = subRouteProgress.value * 0.20f }
+                                .graphicsLayer { alpha = subRouteProgress.value * 0.16f }
                                 .background(Color.Black)
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
@@ -713,7 +693,7 @@ private fun FortressRoot(
                                     .graphicsLayer {
                                         val p = subRouteProgress.value.coerceIn(0f, 1f)
                                         translationX =
-                                            (1f - p) * containerWidthPx * 0.22f - edgeShadowWidthPx
+                                            (1f - p) * containerWidthPx * 0.24f - edgeShadowWidthPx
                                         alpha = p
                                     }
                                     .background(
@@ -732,16 +712,16 @@ private fun FortressRoot(
                                 .fillMaxSize()
                                 .graphicsLayer {
                                     val p = subRouteProgress.value.coerceIn(0f, 1f)
-                                    val s = 0.945f + 0.055f * p
+                                    val s = 0.96f + 0.04f * p
                                     val inTransit = p < 0.995f
                                     scaleX = s
                                     scaleY = s
-                                    translationX = (1f - p) * size.width * 0.22f
+                                    translationX = (1f - p) * size.width * 0.24f
                                     translationY = (1f - p) * subRouteLiftPx
-                                    alpha = (p * 1.45f).coerceIn(0f, 1f)
+                                    alpha = if (p <= 0.001f) 0f else (0.70f + 0.30f * p).coerceIn(0f, 1f)
                                     clip = inTransit
                                     shape = if (inTransit) {
-                                        RoundedCornerShape(((1f - p) * 28f).coerceAtLeast(0f).dp)
+                                        RoundedCornerShape(((1f - p) * 24f).coerceAtLeast(0f).dp)
                                     } else {
                                         RectangleShape
                                     }

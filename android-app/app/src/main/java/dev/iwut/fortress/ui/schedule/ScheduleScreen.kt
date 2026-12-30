@@ -83,7 +83,6 @@ import dev.iwut.fortress.ui.components.FloatingTopToast
 import dev.iwut.fortress.ui.components.SquircleShape
 import dev.iwut.fortress.ui.components.bounceClickable
 import dev.iwut.fortress.ui.components.decodeSampledBitmap
-import dev.iwut.fortress.ui.components.staggeredEntrance
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -650,7 +649,6 @@ private fun ScheduleTopLeftPopover(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .staggeredEntrance(index = index, key = "popover-${item.label}")
                         .bounceClickable(scaleDown = 0.96f, onClick = item.onClick)
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,

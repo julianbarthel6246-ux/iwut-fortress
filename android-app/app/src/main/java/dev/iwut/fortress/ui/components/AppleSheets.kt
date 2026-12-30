@@ -57,7 +57,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -93,18 +92,10 @@ fun FortressBottomSheet(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val contentReveal = remember { Animatable(0f) }
-    val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
-    val revealOffsetPx = with(density) { 16.dp.toPx() }
 
     LaunchedEffect(Unit) {
-        withFrameNanos { }
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        contentReveal.animateTo(
-            targetValue = 1f,
-            animationSpec = spring(dampingRatio = 0.82f, stiffness = 460f),
-        )
     }
 
     ModalBottomSheet(
@@ -131,14 +122,6 @@ fun FortressBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .graphicsLayer {
-                    val p = contentReveal.value
-                    alpha = p.coerceIn(0f, 1f)
-                    translationY = (1f - p) * revealOffsetPx
-                    val s = 0.985f + 0.015f * p
-                    scaleX = s
-                    scaleY = s
-                }
                 .imePadding()
                 .navigationBarsPadding()
                 .then(scrollModifier)

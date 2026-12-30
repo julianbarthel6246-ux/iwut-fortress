@@ -71,23 +71,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -172,16 +166,16 @@ enum class FortressTab(
 }
 
 /**
- * Elastic spring-press modifier with a subtle touch-point specular highlight
- * (`InteractiveHighlight` pattern from `Kyant0/AndroidLiquidGlass`).
- * Pointer tracking uses `PointerEventPass.Initial` without consuming events, so clicks always fire.
+ * Crisp GPU-only elastic spring-press modifier (zero offscreen FBO toggle or white tap flash).
+ * Keeps [specularGlow] in the signature for source compatibility with existing callers.
  */
+@Suppress("UNUSED_PARAMETER")
 fun Modifier.bounceClickable(
     enabled: Boolean = true,
     scaleDown: Float = 0.95f,
-    pressAlpha: Float = 0.90f,
+    pressAlpha: Float = 1f,
     haptic: Boolean = true,
-    specularGlow: Boolean = true,
+    specularGlow: Boolean = false,
     onClick: () -> Unit,
 ): Modifier = composed {
     val interactionSource = remember { MutableInteractionSource() }
@@ -189,68 +183,23 @@ fun Modifier.bounceClickable(
     val scale by animateFloatAsState(
         targetValue = if (isPressed && enabled) scaleDown else 1f,
         animationSpec = spring(
-            dampingRatio = 0.66f,
+            dampingRatio = 0.72f,
             stiffness = 480f,
         ),
         label = "bounceScale",
     )
     val alpha by animateFloatAsState(
         targetValue = if (isPressed && enabled) pressAlpha else 1f,
-        animationSpec = tween(durationMillis = 100),
+        animationSpec = tween(durationMillis = 90),
         label = "bounceAlpha",
     )
-    val glowAlpha by animateFloatAsState(
-        targetValue = if (isPressed && enabled && specularGlow) 0.14f else 0f,
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = 520f),
-        label = "specularGlowAlpha",
-    )
-    var touchPosition by remember { mutableStateOf(Offset.Unspecified) }
     val hapticFeedback = LocalHapticFeedback.current
 
     this
-        .pointerInput(enabled, specularGlow) {
-            if (!enabled || !specularGlow) return@pointerInput
-            awaitPointerEventScope {
-                while (true) {
-                    val event = awaitPointerEvent(pass = PointerEventPass.Initial)
-                    val change = event.changes.firstOrNull() ?: continue
-                    if (change.pressed) {
-                        touchPosition = change.position
-                    }
-                }
-            }
-        }
         .graphicsLayer {
             scaleX = scale
             scaleY = scale
             this.alpha = alpha
-            compositingStrategy = if (specularGlow && glowAlpha > 0.004f) {
-                CompositingStrategy.Offscreen
-            } else {
-                CompositingStrategy.Auto
-            }
-        }
-        .drawWithContent {
-            drawContent()
-            if (glowAlpha > 0.004f && specularGlow) {
-                val center = if (touchPosition != Offset.Unspecified) {
-                    touchPosition
-                } else {
-                    Offset(size.width * 0.5f, size.height * 0.5f)
-                }
-                val radius = (size.maxDimension * 0.85f).coerceAtLeast(32f)
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = glowAlpha),
-                            Color.Transparent,
-                        ),
-                        center = center,
-                        radius = radius,
-                    ),
-                    blendMode = BlendMode.SrcAtop,
-                )
-            }
         }
         .clickable(
             interactionSource = interactionSource,
@@ -267,8 +216,7 @@ fun Modifier.bounceClickable(
 
 /**
  * GPU-only one-shot staggered entrance reveal (zero per-frame relayout, 120Hz safe).
- * Waits one frame via `withFrameNanos` before launching so initial composition never eats
- * the opening spring velocity.
+ * Starts visibly at 45% opacity with a subtle lift so frame 0 never flashes blank.
  */
 fun Modifier.staggeredEntrance(
     index: Int,
@@ -279,10 +227,9 @@ fun Modifier.staggeredEntrance(
     if (skip) return@composed this
     val progress = remember(key) { Animatable(0f) }
     val density = LocalDensity.current
-    val offsetPx = with(density) { 14.dp.toPx() }
+    val offsetPx = with(density) { 10.dp.toPx() }
     val latestOnFinished by rememberUpdatedState(onFinished)
     LaunchedEffect(key) {
-        withFrameNanos { }
         val delayMs = (index.coerceIn(0, 6) * 26).toLong()
         if (delayMs > 0L) delay(delayMs)
         progress.animateTo(
@@ -296,8 +243,8 @@ fun Modifier.staggeredEntrance(
     }
     this.graphicsLayer {
         val p = progress.value
-        val s = 0.97f + 0.03f * p
-        alpha = p.coerceIn(0f, 1f)
+        val s = 0.985f + 0.015f * p
+        alpha = (0.45f + 0.55f * p).coerceIn(0f, 1f)
         translationY = (1f - p) * offsetPx
         scaleX = s
         scaleY = s

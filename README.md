@@ -1,4 +1,4 @@
-# iWUT Fortress
+# 吾理课表 (iWUT Fortress)
 
 面向武汉理工大学（WUT）校园服务的**纯原生 Android + Rust 核心引擎**客户端，彻底移除 React Native / Expo / WebView / 遥测 / 热更新与任何第三方中间服务器依赖，专注隐私最小化、本地全加密与纯协议直连。
 
@@ -19,7 +19,7 @@
 - **零 WebView**：全部教务/课表/成绩/考试/实验接口均为 Rust 原生 HTTPS 协议请求，应用代码不含 `android.webkit.WebView`。
 - **RAII 内存清零**：凭据、密文载荷及会话状态使用 `Zeroizing<String>` / `ZeroizeOnDrop`，无论正常返回或异常路径均自动覆写。
 - **禁备份与防导出**：`android:allowBackup="false"`、`android:fullBackupContent="false"`、`data_extraction_rules.xml` 全域排除云备份与设备迁移；默认开启 `FLAG_SECURE`（可在安全中心控制）与小组件隐私脱敏选项。
-- **最小化网络明文例外**：`android:usesCleartextTraffic="false"`，且 `network_security_config.xml` 仅对校园网认证检测地址 `172.30.21.100` 与 `223.5.5.5` 放开 HTTP 明文（不含子域名），其余流量一律强制 HTTPS。
+- **最小化网络明文例外**：`android:usesCleartextTraffic="false"`，且 `network_security_config.xml` 仅对校园网认证检测地址 `172.30.21.100`、`223.5.5.5` 与 `connect.rom.miui.com` 放开 HTTP 明文（不含子域名，仅用于校园网认证门户探测），其余流量一律强制 HTTPS。
 - **纯 `arm64-v8a` 与 R8 Full Mode**：Release 构建启用 `isMinifyEnabled = true`、`isShrinkResources = true` 与 `android.enableR8.fullMode=true`，剥离 `Log.v` / `Log.d`，`dependenciesInfo { includeInApk = false }`，且 `.so` 动态库按 `useLegacyPackaging = false` / `extractNativeLibs="false"` 未压缩对齐打包。
 - **独立无权限分享解析**：外部 `iwut://` 分享载荷进入 `IsolatedShareParserService`（`isolatedProcess="true"`、`exported="false"`）执行严格结构与字符净化。
 
@@ -61,12 +61,12 @@ openssl x509 -in ca.pem -pubkey -noout \
 
 ```powershell
 # 1. 设置工具链环境变量（按本机实际路径调整）
-$env:JAVA_HOME = 'D:\DevTools\jdk-17'
-$env:ANDROID_HOME = 'D:\DevTools\android-sdk'
-$env:ANDROID_NDK_HOME = 'D:\DevTools\android-sdk\ndk\27.2.12479018'
-$env:RUSTUP_HOME = 'D:\DevTools\life-first-rust-20261211\rustup'
-$env:CARGO_HOME = 'D:\DevTools\life-first-rust-20261211\cargo'
-$env:PATH = "D:\DevTools\jdk-17\bin;D:\DevTools\android-sdk\platform-tools;D:\DevTools\android-sdk\build-tools\35.0.0;D:\DevTools\life-first-rust-20261211\cargo\bin;$env:PATH"
+$env:JAVA_HOME = 'C:\DevTools\jdk-17'
+$env:ANDROID_HOME = 'C:\DevTools\android-sdk'
+$env:ANDROID_NDK_HOME = 'C:\DevTools\android-sdk\ndk\27.2.12479018'
+$env:RUSTUP_HOME = 'C:\DevTools\rustup'
+$env:CARGO_HOME = 'C:\DevTools\cargo'
+$env:PATH = "C:\DevTools\jdk-17\bin;C:\DevTools\android-sdk\platform-tools;C:\DevTools\android-sdk\build-tools\35.0.0;C:\DevTools\cargo\bin;$env:PATH"
 
 # 2. Rust 测试与静态检查
 cargo test --manifest-path rust-core/Cargo.toml
