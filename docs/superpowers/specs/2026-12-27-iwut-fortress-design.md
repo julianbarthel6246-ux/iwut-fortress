@@ -1,11 +1,11 @@
 # `iWUT Fortress` 完整技术设计文档（定稿）
 
 > **项目定位**：基于开源项目 `TokenTeam/iwut`（v0.3.38）校方协议与完整功能集重构的 **纯 Android 原生 + Rust 核心引擎** 客户端。严格遵循 **零第三方通信、零 WebView、最高安全与隐私、极致性能、优雅克制无防御性冗余代码** 五项工程准则。  
-> **目标代码目录**：`C:\Users\6e\.gemini\antigravity\scratch\iwut-fortress`（AGPL-3.0-or-later，应用显示名 `iWUT Fortress`，与官方「掌上吾理」/ TokenTeam 品牌标识明确区分）。  
+> **目标代码目录**：`<repo-root>`（AGPL-3.0-or-later，应用显示名 `iWUT Fortress`，与官方「掌上吾理」/ TokenTeam 品牌标识明确区分）。  
 > **参考输入与源码基线**：
-> - 现有骨架压缩包：`C:\Users\6e\.gemini\antigravity\brain\36609793-c275-420d-9e27-ccc0e9fa3d11\.user_uploaded\media_1798381508657_b07b6a86.zip`（`iwut-fortress-android.zip`，26 个文件，作为重构起点解压至目标目录）；
-> - 上游 `TokenTeam/iwut` v0.3.38 完整克隆：`C:\Users\6e\.gemini\antigravity\brain\36609793-c275-420d-9e27-ccc0e9fa3d11\scratch\upstream-iwut`（406 个文件）；
-> - 实测校方公开前端脚本与证书链：`scratch/login_whut.js`、`scratch/cas_login.html`、`scratch/yjs_Global.js`、`scratch/yjs_jQueryHelper.js`、`scratch/yjs_main.js`、`scratch/cert_0.pem`、`scratch/cert_1.pem`。
+> - 现有骨架压缩包：`iwut-fortress-android.zip`（26 个文件，作为重构起点解压至目标目录）；
+> - 上游 `TokenTeam/iwut` v0.3.38 完整克隆：`<upstream-iwut-ref>`（406 个文件）；
+> - 实测校方公开前端脚本与证书链：`login_whut.js`、`cas_login.html`、`yjs_Global.js`、`yjs_jQueryHelper.js`、`yjs_main.js`、`cert_0.pem`、`cert_1.pem`。
 
 ---
 
@@ -44,7 +44,7 @@
 1. **CAS 会话零落盘与后台边界**：CAS Cookie **绝不落盘**；每 6 小时运行的 `WorkManager` 仅执行本地课表/考试闹钟续排与小组件刷新，不做后台静默网络同步；课表同步与异动 diff 提醒仅在前台解锁后触发。
 2. **生物识别解锁粒度与指纹变更恢复**：开启 Tier-2 生物识别硬件锁后，`bio_key`（`CryptoObject` 逐次强认证）用于加解密一个**纯内存会话密钥（Session KEK）**——用户打开 App 生物识别解锁一次后可连续操作与同步，App 切入后台 **60 秒** 自动擦除内存 Session KEK 并重锁；若系统新录指纹触发 `KeyPermanentlyInvalidatedException`，**保留本地加密课表/成绩/考试数据**，仅清除失效的 Tier-2 锁槽位并引导用户重新验证账号密码重建硬件锁。
 3. **二维码扫码方案**：内嵌 **CameraX + ZXing 纯离线实时扫码**（零 Google MLKit / Play Services），同时支持相册选图离线解码、`iwut://share` 深链接与剪贴板一键导入。
-4. **本地编译与交付**：允许在本机 `D:\DevTools` 配置最小必要编译链（JDK 17、Android SDK Platform 36 / Build-Tools / NDK、Rust `aarch64-linux-android` target、`cargo-ndk`），完成 `libiwut_core.so`、UniFFI Kotlin 绑定、全量 Rust/Kotlin 单测及 Release APK 端到端编译验证。
+4. **本地编译与交付**：允许在本机 `<local-toolchain-root>` 配置最小必要编译链（JDK 17、Android SDK Platform 36 / Build-Tools / NDK、Rust `aarch64-linux-android` target、`cargo-ndk`），完成 `libiwut_core.so`、UniFFI Kotlin 绑定、全量 Rust/Kotlin 单测及 Release APK 端到端编译验证。
 
 ### 2.3 工程裁决清单（供审阅核对）
 以下细节由架构审查阶段按工程最佳实践先行裁决，如你有不同偏好可在审阅时直接修改：
@@ -237,10 +237,10 @@ flowchart TB
 
 ## 7. 构建、工具链与验证策略
 
-### 7.1 本机编译环境配置（`D:\DevTools`）
+### 7.1 本机编译环境配置（`<local-toolchain-root>`）
 设计批准后在实施计划中自动配置最小必要工具链：
-- 复用并接入 `D:\DevTools\life-first-rust-20261211`（添加 `aarch64-linux-android` target，安装 `cargo-ndk`）；
-- 安装便携版 JDK 17（Eclipse Temurin）与 Android Command-Line Tools（`platforms;android-36`、`build-tools;35.0.0`、`platform-tools`、`ndk;27.2.12479018`）至 `D:\DevTools`；
+- 复用并接入 `<local-toolchain-root>/rust`（添加 `aarch64-linux-android` target，安装 `cargo-ndk`）；
+- 安装便携版 JDK 17（Eclipse Temurin）与 Android Command-Line Tools（`platforms;android-36`、`build-tools;35.0.0`、`platform-tools`、`ndk;27.2.12479018`）至 `<local-toolchain-root>`；
 - 在项目内生成标准 Gradle Wrapper（`8.11.1`）及 Windows PowerShell (`scripts/build-rust-android.ps1`) + Bash (`scripts/build-rust-android.sh`) 一键编译脚本。
 
 ### 7.2 测试与验真矩阵
@@ -258,4 +258,4 @@ flowchart TB
 ### 7.3 留给实现阶段自主决定的细节
 - Compose 视觉间距、动效曲线与内置 Material VectorDrawable 图标集；
 - Room 表索引与 Repository 内部协程并发调度细节；
-- `D:\DevTools` 下工具链子目录命名与缓存复用策略。
+- `<local-toolchain-root>` 下工具链子目录命名与缓存复用策略。

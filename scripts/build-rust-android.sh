@@ -6,13 +6,6 @@ RUST_DIR="$ROOT_DIR/rust-core"
 JNI_OUT="$ROOT_DIR/android-app/app/src/main/jniLibs"
 KT_OUT="$ROOT_DIR/android-app/app/src/main/java"
 
-# Auto-detect D:\DevTools defaults (Git Bash / MSYS2) when env vars are unset.
-if [[ -z "${RUSTUP_HOME:-}" && -d "/d/DevTools/life-first-rust-20261211/rustup" ]]; then
-  export RUSTUP_HOME="D:/DevTools/life-first-rust-20261211/rustup"
-fi
-if [[ -z "${CARGO_HOME:-}" && -d "/d/DevTools/life-first-rust-20261211/cargo" ]]; then
-  export CARGO_HOME="D:/DevTools/life-first-rust-20261211/cargo"
-fi
 if [[ -n "${CARGO_HOME:-}" ]]; then
   if command -v cygpath >/dev/null 2>&1; then
     CARGO_BIN_POSIX="$(cygpath -u "$CARGO_HOME")/bin"
@@ -23,15 +16,12 @@ if [[ -n "${CARGO_HOME:-}" ]]; then
     export PATH="$CARGO_BIN_POSIX:$PATH"
   fi
 fi
-if [[ -z "${ANDROID_HOME:-}" && -d "/d/DevTools/android-sdk" ]]; then
-  export ANDROID_HOME="D:/DevTools/android-sdk"
+if [[ -z "${ANDROID_NDK_HOME:-}" && -n "${ANDROID_HOME:-}" && -d "$ANDROID_HOME/ndk/27.2.12479018" ]]; then
+  export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
 fi
-if [[ -z "${ANDROID_NDK_HOME:-}" ]]; then
-  if [[ -n "${ANDROID_HOME:-}" && -d "$ANDROID_HOME/ndk/27.2.12479018" ]]; then
-    export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
-  elif [[ -d "/d/DevTools/android-sdk/ndk/27.2.12479018" ]]; then
-    export ANDROID_NDK_HOME="D:/DevTools/android-sdk/ndk/27.2.12479018"
-  fi
+if [[ -z "${ANDROID_NDK_HOME:-}" || ! -d "$ANDROID_NDK_HOME" ]]; then
+  echo "ANDROID_NDK_HOME is not set or does not exist: '${ANDROID_NDK_HOME:-}'" >&2
+  exit 1
 fi
 
 mkdir -p "$JNI_OUT" "$KT_OUT"

@@ -8,12 +8,12 @@
 
 **Tech Stack:** Rust 1.88 (`uniffi 0.28`, `tokio`, `reqwest 0.12`, `rustls 0.23`/`ring`, `rsa 0.9`, `zeroize`, `x509-parser`, `md-5`), Kotlin 2.0.21, AGP 8.9.1, Gradle 8.11.1, Compose BOM, Material 3, Room 2.6.1 + `sqlcipher-android:4.6.1`, `androidx.core:core-ktx:1.16.0`, `androidx.biometric`, Glance 1.1.1, WorkManager 2.10.0, CameraX + `com.google.zxing:core`.
 
-**Spec:** [iwut-fortress-design.md](file:///C:/Users/6e/.gemini/antigravity/brain/36609793-c275-420d-9e27-ccc0e9fa3d11/iwut-fortress-design.md) (mirrored into `docs/superpowers/specs/2026-12-27-iwut-fortress-design.md` in Task 1).
+**Spec:** [2026-12-27-iwut-fortress-design.md](../specs/2026-12-27-iwut-fortress-design.md)
 
 ## Global Constraints
 
-- **Project root:** `C:\Users\6e\.gemini\antigravity\scratch\iwut-fortress` (initialized from uploaded `iwut-fortress-android.zip`; upstream reference at `...\scratch\upstream-iwut`; live JS/cert captures at `...\scratch\`).
-- **Local toolchain root:** `D:\DevTools` (reuse `D:\DevTools\life-first-rust-20261211`, add `aarch64-linux-android` target + `cargo-ndk`; install portable Temurin JDK 17 + Android SDK `platforms;android-36`, `build-tools;35.0.0`, `platform-tools`, `ndk;27.2.12479018`).
+- **Project root:** `<repo-root>` (initialized from `iwut-fortress-android.zip`; upstream reference at `<upstream-iwut-ref>`; live JS/cert captures kept locally outside git).
+- **Local toolchain root:** `<local-toolchain-root>` (reuse existing Rust toolchain, add `aarch64-linux-android` target + `cargo-ndk`; install portable Temurin JDK 17 + Android SDK `platforms;android-36`, `build-tools;35.0.0`, `platform-tools`, `ndk;27.2.12479018`).
 - **Android SDK versions:** `compileSdk = 36`, `targetSdk = 35`, `minSdk = 29`, `abiFilters += "arm64-v8a"`, `extractNativeLibs = false`, `allowBackup = false`, `dependenciesInfo { includeInApk = false }`.
 - **Brand & License:** AGPL-3.0-or-later; app name `iWUT Fortress` (`dev.iwut.fortress`), no confusing TokenTeam / official「掌上吾理」branding.
 - **Zero third-party & zero WebView invariant:** Zero `tokenteam.net`, `jsdmirror`, Sentry, Expo, Firebase, Google Play Services, MLKit, or `android.webkit.WebView` anywhere in code or dependencies. Rust HTTP strictly `*.whut.edu.cn` + `.https_only(true)` + `.no_proxy()`. WLAN cleartext HTTP strictly `172.30.21.100` & `223.5.5.5` bound to physical non-VPN `TRANSPORT_WIFI`.
@@ -63,20 +63,20 @@
 ### Task 1: Workspace Initialization & Local Toolchain Provisioning
 
 **Files:**
-- Create: `C:\Users\6e\.gemini\antigravity\scratch\iwut-fortress` (unpacked from `iwut-fortress-android.zip`)
+- Create: `<repo-root>` (unpacked from `iwut-fortress-android.zip`)
 - Create: `docs/superpowers/specs/2026-12-27-iwut-fortress-design.md`, `docs/superpowers/plans/2026-12-27-iwut-fortress-plan.md`, `LICENSE`
 - Create: `scripts/build-rust-android.ps1`, `android-app/gradle/wrapper/gradle-wrapper.properties`, `android-app/gradlew.bat`, `android-app/gradlew`
 - Modify: `scripts/build-rust-android.sh`, `android-app/build.gradle.kts`, `android-app/app/build.gradle.kts`, `android-app/gradle.properties`
 
 **Interfaces:**
-- Produces: Working local toolchain under `D:\DevTools` (`JDK 17`, `Android SDK 36 + Build-Tools 35.0.0 + NDK 27.2.12479018`, Rust `aarch64-linux-android` + `cargo-ndk`) and reproducible Git repo with Gradle 8.11.1 wrapper + AGP 8.9.1 (`compileSdk = 36`, `targetSdk = 35`, `minSdk = 29`).
+- Produces: Working local toolchain under `<local-toolchain-root>` (`JDK 17`, `Android SDK 36 + Build-Tools 35.0.0 + NDK 27.2.12479018`, Rust `aarch64-linux-android` + `cargo-ndk`) and reproducible Git repo with Gradle 8.11.1 wrapper + AGP 8.9.1 (`compileSdk = 36`, `targetSdk = 35`, `minSdk = 29`).
 
 - [ ] **Step 1: Unpack skeleton zip & initialize Git repository**
-  - Extract `iwut-fortress-android.zip` into `C:\Users\6e\.gemini\antigravity\scratch\iwut-fortress`, copy the approved design doc, this plan, and AGPL-3.0 `LICENSE` from `scratch/upstream-iwut/LICENSE`. Initialize `git init` and make initial baseline commit.
+  - Extract `iwut-fortress-android.zip` into `<repo-root>`, copy the approved design doc, this plan, and AGPL-3.0 `LICENSE` from `<upstream-iwut-ref>/LICENSE`. Initialize `git init` and make initial baseline commit.
 - [ ] **Step 2: Provision Rust Android cross-compilation target & `cargo-ndk`**
-  - Using `RUSTUP_HOME=D:\DevTools\life-first-rust-20261211\rustup` and `CARGO_HOME=D:\DevTools\life-first-rust-20261211\cargo`: install `aarch64-linux-android` target on active toolchain (`1.88.0-x86_64-pc-windows-gnu` or install MSVC/gnu target matching host) and install `cargo-ndk`. Verify `rustup target list --installed` includes `aarch64-linux-android` and `cargo ndk --version` succeeds.
+  - Using `RUSTUP_HOME=<local-toolchain-root>/rustup` and `CARGO_HOME=<local-toolchain-root>/cargo`: install `aarch64-linux-android` target on active toolchain (`1.88.0-x86_64-pc-windows-gnu` or install MSVC/gnu target matching host) and install `cargo-ndk`. Verify `rustup target list --installed` includes `aarch64-linux-android` and `cargo ndk --version` succeeds.
 - [ ] **Step 3: Provision portable JDK 17 & Android Command-Line Tools / SDK 36 / NDK 27**
-  - Download & extract portable Eclipse Temurin JDK 17 to `D:\DevTools\jdk-17` and Android `commandlinetools-win` to `D:\DevTools\android-sdk\cmdline-tools\latest`.
+  - Download & extract portable Eclipse Temurin JDK 17 to `<local-toolchain-root>/jdk-17` and Android `commandlinetools-win` to `<local-toolchain-root>/android-sdk/cmdline-tools/latest`.
   - Accept SDK licenses and install `platform-tools`, `platforms;android-36`, `build-tools;35.0.0`, `ndk;27.2.12479018` via `sdkmanager`.
 - [ ] **Step 4: Generate Gradle 8.11.1 wrapper & upgrade Android build config**
   - Update `android-app/build.gradle.kts` to AGP `8.9.1`, Kotlin `2.0.21`, KSP `2.0.21-1.0.28`; update `android-app/app/build.gradle.kts` to `compileSdk = 36`, `targetSdk = 35`, `minSdk = 29`, `extractNativeLibs = false`, adding dependencies (`androidx.core:core-ktx:1.16.0`, `androidx.lifecycle:lifecycle-process:2.8.7`, `androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7`, `androidx.navigation:navigation-compose:2.8.5`, `androidx.browser:browser:1.8.0`, `androidx.camera:camera-{core,camera2,lifecycle,view}:1.4.1`, `com.google.zxing:core:3.5.3`, `junit:junit:4.13.2`, `org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0`, `org.robolectric:robolectric:4.14.1` for JVM tests).

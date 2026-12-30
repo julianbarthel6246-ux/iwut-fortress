@@ -23,6 +23,10 @@
 - **纯 `arm64-v8a` 与 R8 Full Mode**：Release 构建启用 `isMinifyEnabled = true`、`isShrinkResources = true` 与 `android.enableR8.fullMode=true`，剥离 `Log.v` / `Log.d`，`dependenciesInfo { includeInApk = false }`，且 `.so` 动态库按 `useLegacyPackaging = false` / `extractNativeLibs="false"` 未压缩对齐打包。
 - **独立无权限分享解析**：外部 `iwut://` 分享载荷进入 `IsolatedShareParserService`（`isolatedProcess="true"`、`exported="false"`）执行严格结构与字符净化。
 
+## 致谢与上游参考
+
+衷心感谢 **TokenTeam** 开源 [掌上吾理 (`TokenTeam/iwut`)](https://github.com/TokenTeam/iwut)（`AGPL-3.0-or-later`）。本项目的武汉理工大学教务/实验/统一认证接口协议分析与部分交互设计灵感均来源于该开源项目。
+
 ## 许可证与非隶属声明
 
 - **许可证**：本项目依据 **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)** 开源，完整条款见 [LICENSE](LICENSE)。

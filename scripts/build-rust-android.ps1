@@ -7,27 +7,16 @@ $RustDir = Join-Path $RootDir "rust-core"
 $JniOut = Join-Path $RootDir "android-app\app\src\main\jniLibs"
 $KtOut = Join-Path $RootDir "android-app\app\src\main\java"
 
-# Auto-detect D:\DevTools defaults when environment variables are unset.
-if (-not $env:RUSTUP_HOME -and (Test-Path "D:\DevTools\life-first-rust-20261211\rustup")) {
-    $env:RUSTUP_HOME = "D:\DevTools\life-first-rust-20261211\rustup"
-}
-if (-not $env:CARGO_HOME -and (Test-Path "D:\DevTools\life-first-rust-20261211\cargo")) {
-    $env:CARGO_HOME = "D:\DevTools\life-first-rust-20261211\cargo"
-}
 if ($env:CARGO_HOME) {
     $cargoBin = Join-Path $env:CARGO_HOME "bin"
     if ((Test-Path $cargoBin) -and -not (($env:PATH -split ';') -contains $cargoBin)) {
         $env:PATH = "$cargoBin;$env:PATH"
     }
 }
-if (-not $env:ANDROID_HOME -and (Test-Path "D:\DevTools\android-sdk")) {
-    $env:ANDROID_HOME = "D:\DevTools\android-sdk"
-}
-if (-not $env:ANDROID_NDK_HOME) {
-    if ($env:ANDROID_HOME -and (Test-Path (Join-Path $env:ANDROID_HOME "ndk\27.2.12479018"))) {
-        $env:ANDROID_NDK_HOME = Join-Path $env:ANDROID_HOME "ndk\27.2.12479018"
-    } elseif (Test-Path "D:\DevTools\android-sdk\ndk\27.2.12479018") {
-        $env:ANDROID_NDK_HOME = "D:\DevTools\android-sdk\ndk\27.2.12479018"
+if (-not $env:ANDROID_NDK_HOME -and $env:ANDROID_HOME) {
+    $candidateNdk = Join-Path $env:ANDROID_HOME "ndk\27.2.12479018"
+    if (Test-Path $candidateNdk) {
+        $env:ANDROID_NDK_HOME = $candidateNdk
     }
 }
 
